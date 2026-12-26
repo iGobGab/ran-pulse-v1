@@ -1,0 +1,604 @@
+openapi: 3.1.0
+info:
+  title: RAN Network & Event Monitoring + Agentic AI Internal API
+  version: 1.1.0
+  description: >
+    Internal REST API contract for the RAN Network & Event Monitoring platform
+    (FastAPI / Intranet Target & Express Mock Layer). Enforces Default-Deny RBAC,
+    Segregation of Duties (SoD), Ratio-of-Sums KPI aggregation, Server-side
+    Pagination/Filtering, and Asynchronous Agentic AI RCA.
+    SAFETY INVARIANT: No endpoint exists to execute MML commands directly on the
+    live network or mutate ingestion checkpoints directly from UI.
+
+servers:
+  - url: /api/v1
+    description: Local Intranet FastAPI / Mock API Layer
+
+security:
+  - BearerAuth: []
+
+tags:
+  - name: Overview
+    description: Executive Network Health & Active Event summary (3G/4G/5G)
+  - name: AreaAndCell
+    description: Area/Event KPI roll-up, Impacted Cell Ranking, and Cell Hourly Drill-down
+  - name: AgenticRCA
+    description: Multi-Model Agentic AI RCA Pipeline and Human-in-the-Loop (HITL) Governance
+  - name: DataOps
+    description: Hourly Incremental Ingestion Jobs, Watermarks, Quarantine, and Schema Mappings
+  - name: RBACAdmin
+    description: User Management, Permission Matrix, and Immutable Audit Trail
+  - name: ServingCellManagement
+    description: Mass Transportation Location Groups (OSM), Offline Polygon Boundary Import/Draw, and Serving Cell Master Data Sync
+
+paths:
+  /serving-cells/zones:
+    get:
+      tags: [ServingCellManagement]
+      summary: List Mass Transportation Location Groups, Polygon Boundaries, and Synced Serving Cell KPIs
+      parameters:
+        - name: category
+          in: query
+          schema:
+            type: string
+            enum: [ALL, MAIN_ROAD, EXPRESSWAY, TRANSIT_RAIL_LINE, INTERCITY_RAIL_LINE, TOLL_PLAZA, TRANSIT_STATION, RAILWAY_STATION, BUS_TERMINAL, FERRY_PIER, AIRPORT]
+      responses:
+        '200':
+          description: Directory of location groups, GeoJSON boundaries, and live Ratio-of-Sums KPI roll-ups
+    post:
+      tags: [ServingCellManagement]
+      summary: Create or Import a Polygon Boundary Zone and Sync Serving Cell Master Data
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nameTh, category, sourceType, polygon, servingCellIds]
+              properties:
+                nameTh: { type: string }
+                nameEn: { type: string }
+                category: { type: string }
+                sourceType: { type: string, enum: [OSM_OPEN_SOURCE, DRAWN_POLYGON, IMPORTED_POLYGON] }
+                routeCode: { type: string }
+                bufferMeters: { type: integer }
+                polygon:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      lat: { type: number }
+                      lng: { type: number }
+                servingCellIds:
+                  type: array
+                  items: { type: string }
+      responses:
+        '201':
+          description: Boundary saved and serving_cell_master updated
+
+  /serving-cells/spatial-search:
+    post:
+      tags: [ServingCellManagement]
+      summary: Run Spatial Point-in-Polygon & Sector Azimuth Beam Intersection to Discover Candidate Serving Cells
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [polygon]
+              properties:
+                polygon:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      lat: { type: number }
+                      lng: { type: number }
+                bufferMeters:
+                  type: integer
+                  default: 350
+      responses:
+        '200':
+          description: Matched candidate serving cells with assignment type, distance, and overlap score
+
+  /serving-cells/zones/{zoneId}/sync:
+    put:
+      tags: [ServingCellManagement]
+      summary: Update Serving Cell Master Data Mapping for a Location Boundary Zone
+      parameters:
+        - name: zoneId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [servingCellIds]
+              properties:
+                servingCellIds:
+                  type: array
+                  items: { type: string }
+                polygon:
+                  type: array
+                  items:
+                    type: object
+                bufferMeters:
+                  type: integer
+      responses:
+        '200':
+          description: Serving cell master data updated and KPI roll-up refreshed
+
+  /network/overview:
+    get:
+      tags: [Overview]
+      summary: Get Executive Network Health Overview (3G/4G/5G)
+      description: >
+        Returns immediately from Materialized View / Local DB without blocking
+        on AI RCA. Uses Ratio-of-Sums aggregation across raw counters.
+      parameters:
+        - name: rat
+          in: query
+          schema:
+            type: string
+            enum: [ALL, 3G, 4G, 5G]
+            default: ALL
+        - name: hours
+          in: query
+          schema:
+            type: integer
+            minimum: 6
+            maximum: 168
+            default: 24
+      responses:
+        '200':
+          description: Network overview metrics, freshness metadata, and active events
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NetworkOverviewResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+
+  /areas/{areaId}/kpi:
+    get:
+      tags: [AreaAndCell]
+      summary: Get Area / Event KPI summary and paginated Impacted Cell Ranking
+      parameters:
+        - name: areaId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: rat
+          in: query
+          schema:
+            type: string
+            enum: [ALL, 3G, 4G, 5G]
+        - name: health
+          in: query
+          schema:
+            type: string
+            enum: [ALL, HEALTHY, DEGRADED, CRITICAL]
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            minimum: 5
+            maximum: 100
+            default: 10
+      responses:
+        '200':
+          description: Area KPI rollup and server-paginated impacted cells
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AreaKpiResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+
+  /cells/{cellId}/kpi:
+    get:
+      tags: [AreaAndCell]
+      summary: Get Cell hourly KPI chart, anomaly markers, and active alarm timeline
+      parameters:
+        - name: cellId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: hours
+          in: query
+          schema:
+            type: integer
+            default: 24
+      responses:
+        '200':
+          description: Cell hourly telemetry, anomaly markers, alarms, and linked RCA cases
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CellDetailResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+
+  /rca/analyze:
+    post:
+      tags: [AgenticRCA]
+      summary: Trigger Multi-Model Agentic AI RCA for a Culprit Cell
+      description: >
+        Runs deterministic KPI threshold pre-filter -> Fast Model JSON Triage ->
+        Tool Calling (check_active_alarm, check_event_context, search_ran_sop) ->
+        Smart Model Deep RCA Synthesis -> Vendor MML Syntax Guardrail Validation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cellId]
+              properties:
+                cellId:
+                  type: string
+                  example: BKK002L21_2
+                notes:
+                  type: string
+      responses:
+        '201':
+          description: Completed RCA case placed in PENDING_APPROVAL state for HITL review
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RcaCase'
+        '400':
+          description: Cell does not breach KPI threshold or invalid payload
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+
+  /rca/cases:
+    get:
+      tags: [AgenticRCA]
+      summary: List RCA cases with server-side status filtering
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Paginated RCA case list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RcaCase'
+                  total:
+                    type: integer
+
+  /rca/cases/{caseId}/decision:
+    post:
+      tags: [AgenticRCA]
+      summary: Human-in-the-Loop (HITL) Decision on RCA Case (SoD Enforced)
+      description: >
+        Approve, Reject, Request Revision, or Dispatch OM Ticket Draft.
+        Enforces Segregation of Duties: actor cannot approve a draft they created.
+        Does NOT execute MML on live network nodes.
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision, comment]
+              properties:
+                decision:
+                  type: string
+                  enum: [APPROVE, REJECT, REQUEST_REVISION, DISPATCH_TICKET]
+                comment:
+                  type: string
+                  minLength: 3
+      responses:
+        '200':
+          description: Updated RCA case and audit entry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RcaCase'
+        '403':
+          description: Forbidden (Missing permission or Segregation of Duties Self-Approval blocked)
+
+  /ingestion/jobs:
+    get:
+      tags: [DataOps]
+      summary: List Hourly Incremental Ingestion Jobs, Watermarks, and Quarantine summary
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [ALL, RUNNING, SUCCESS, PARTIAL_QUARANTINE, FAILED]
+      responses:
+        '200':
+          description: Checkpoints, ingestion job batches, and quarantine records
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestionOpsResponse'
+
+  /ingestion/jobs/{jobId}/retry:
+    post:
+      tags: [DataOps]
+      summary: Idempotent Retry of Failed or Partial Ingestion Batch
+      description: >
+        Re-runs batch safely using (cell_id, period_start, rat, kpi_definition_version)
+        upsert key. Never mutates checkpoint directly from UI.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Retry execution result without creating duplicate rows
+
+  /ingestion/quarantine/{quarantineId}/reprocess:
+    post:
+      tags: [DataOps]
+      summary: Reprocess a Quarantined Record after validation fix
+      parameters:
+        - name: quarantineId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Quarantined row validated and merged into canonical table
+
+  /mappings/{mappingId}/test:
+    post:
+      tags: [DataOps]
+      summary: Dry-run Test Schema Mapping against Sample & Drift Payloads
+      parameters:
+        - name: mappingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Dry-run validation diff and schema compatibility report
+
+  /mappings/{mappingId}/publish:
+    post:
+      tags: [DataOps]
+      summary: Publish Tested Schema Mapping (SoD Enforced — Author Cannot Self-Publish)
+      parameters:
+        - name: mappingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Mapping promoted to ACTIVE
+        '403':
+          description: Forbidden or SoD Self-Publish violation
+
+  /admin/users:
+    get:
+      tags: [RBACAdmin]
+      summary: List RBAC Users, Permission Matrix, and Security Audit Events
+      responses:
+        '200':
+          description: RBAC administration bundle
+    post:
+      tags: [RBACAdmin]
+      summary: Provision a New User Account with Least-Privilege Role
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, displayName, role, department]
+              properties:
+                email:
+                  type: string
+                  format: email
+                displayName:
+                  type: string
+                role:
+                  $ref: '#/components/schemas/RbacRole'
+                department:
+                  type: string
+      responses:
+        '201':
+          description: User created
+
+  /admin/users/{userId}:
+    patch:
+      tags: [RBACAdmin]
+      summary: Update User Role or Enable/Disable Account Status
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role:
+                  $ref: '#/components/schemas/RbacRole'
+                isEnabled:
+                  type: boolean
+      responses:
+        '200':
+          description: User updated and logged to audit trail
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  responses:
+    ForbiddenError:
+      description: Default-Deny RBAC rejection or disabled account
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFoundError:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    RbacRole:
+      type: string
+      enum: [MANAGEMENT, RF_ENGINEER, NOC, OM, DATA_ENGINEER, APPROVER, ADMINISTRATOR]
+
+    ErrorResponse:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          example: RBAC_FORBIDDEN
+        message:
+          type: string
+        requiredPermission:
+          type: string
+
+    FreshnessMeta:
+      type: object
+      required: [environment, timezone, lastSyncAt, sourceLagMinutes, periodEnd]
+      properties:
+        environment:
+          type: string
+          enum: [MOCK, INTRANET]
+        timezone:
+          type: string
+          example: Asia/Bangkok (UTC+7)
+        lastSyncAt:
+          type: string
+          format: date-time
+        sourceLagMinutes:
+          type: integer
+        periodEnd:
+          type: string
+          format: date-time
+
+    NetworkOverviewResponse:
+      type: object
+      properties:
+        meta:
+          $ref: '#/components/schemas/FreshnessMeta'
+        summary:
+          type: object
+          properties:
+            totalCells: { type: integer }
+            healthyCells: { type: integer }
+            degradedCells: { type: integer }
+            criticalCells: { type: integer }
+            cssrRatioPct: { type: number }
+            dcrRatioPct: { type: number }
+            prbWeightedPct: { type: number }
+            dlThroughputMbps: { type: number }
+        ratBreakdown:
+          type: array
+          items:
+            type: object
+        hourlyTrend:
+          type: array
+          items:
+            type: object
+        areas:
+          type: array
+          items:
+            type: object
+
+    AreaKpiResponse:
+      type: object
+      properties:
+        area: { type: object }
+        cells: { type: array, items: { type: object } }
+        pagination:
+          type: object
+          properties:
+            page: { type: integer }
+            pageSize: { type: integer }
+            total: { type: integer }
+            totalPages: { type: integer }
+
+    CellDetailResponse:
+      type: object
+      properties:
+        cell: { type: object }
+        area: { type: object }
+        hourlySeries: { type: array, items: { type: object } }
+        alarms: { type: array, items: { type: object } }
+        rcaCases: { type: array, items: { $ref: '#/components/schemas/RcaCase' } }
+
+    RcaCase:
+      type: object
+      properties:
+        caseId: { type: string }
+        areaId: { type: string }
+        cellId: { type: string }
+        status: { type: string }
+        faultCategory: { type: string }
+        primaryCause: { type: string }
+        secondaryCause: { type: string }
+        triageModel: { type: string }
+        synthesisModel: { type: string }
+        toolTrace: { type: array, items: { type: object } }
+        sopCitations: { type: array, items: { type: string } }
+        shortTermAction: { type: object }
+        longTermPlan: { type: object }
+        createdBy: { type: string }
+        approvedBy: { type: string, nullable: true }
+        decisionComment: { type: string, nullable: true }
+
+    IngestionOpsResponse:
+      type: object
+      properties:
+        checkpoints: { type: array, items: { type: object } }
+        jobs: { type: array, items: { type: object } }
+        quarantine: { type: array, items: { type: object } }
+        mappings: { type: array, items: { type: object } }

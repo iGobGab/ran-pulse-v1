@@ -1,0 +1,6 @@
+{
+  "name": "RAN Pulse — Network Monitoring & Agentic AI RCA",
+  "description": "RAN Network & Event Monitoring Dashboard with Multi-Model Agentic AI Root Cause Analysis, Hourly Incremental Data Ops, RBAC Governance, OpenAPI Contract, and PostgreSQL Canonical Schema.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
