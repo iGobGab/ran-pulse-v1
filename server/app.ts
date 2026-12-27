@@ -103,6 +103,11 @@ import {
   parsePolygonUpload,
   toGeoJsonPolygonFeature,
 } from './polygonFormatParser.ts';
+import {
+  getPersistenceFilePath,
+  loadPersistedState,
+  schedulePersistState,
+} from './persistence.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -175,6 +180,55 @@ const state = {
   },
   nextAuditId: 1005,
 };
+
+const persisted = loadPersistedState();
+if (persisted) {
+  if (Array.isArray(persisted.managedPolygons)) state.managedPolygons = persisted.managedPolygons;
+  if (Array.isArray(persisted.polygonUploadVersions)) {
+    state.polygonUploadVersions = persisted.polygonUploadVersions;
+  }
+  if (Array.isArray(persisted.polygonFieldHeaders)) {
+    state.polygonFieldHeaders = persisted.polygonFieldHeaders;
+  }
+  if (Array.isArray(persisted.masterSiteFields)) {
+    state.masterSiteFields = persisted.masterSiteFields;
+  }
+  if (Array.isArray(persisted.siteLocations)) state.siteLocations = persisted.siteLocations;
+  if (Array.isArray(persisted.siteUploadHistory)) {
+    state.siteUploadHistory = persisted.siteUploadHistory;
+  }
+  if (Array.isArray(persisted.users)) state.users = persisted.users;
+  if (Array.isArray(persisted.passwordHashes)) {
+    state.passwordHashes = new Map(persisted.passwordHashes);
+  }
+  if (Array.isArray(persisted.sessions)) {
+    state.sessions = new Map(persisted.sessions);
+  }
+  if (persisted.rolePermissions) state.rolePermissions = persisted.rolePermissions;
+  if (Array.isArray(persisted.auditLogs)) state.auditLogs = persisted.auditLogs;
+  if (persisted.adminMode) state.adminMode = persisted.adminMode;
+  if (typeof persisted.nextAuditId === 'number') state.nextAuditId = persisted.nextAuditId;
+}
+
+function persistCurrentState(): void {
+  schedulePersistState(() => ({
+    version: 1,
+    savedAt: new Date().toISOString(),
+    managedPolygons: state.managedPolygons,
+    polygonUploadVersions: state.polygonUploadVersions,
+    polygonFieldHeaders: state.polygonFieldHeaders,
+    masterSiteFields: state.masterSiteFields,
+    siteLocations: state.siteLocations,
+    siteUploadHistory: state.siteUploadHistory,
+    users: state.users,
+    passwordHashes: Array.from(state.passwordHashes.entries()),
+    sessions: Array.from(state.sessions.entries()),
+    rolePermissions: state.rolePermissions,
+    auditLogs: state.auditLogs,
+    adminMode: state.adminMode,
+    nextAuditId: state.nextAuditId,
+  }));
+}
 
 function recordAudit(entry: Omit<AuditLogEntry, 'auditId' | 'createdAt'>): void {
   state.auditLogs.unshift({
@@ -515,6 +569,18 @@ export function createApiApp(): express.Express {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '150mb' }));
 
+  // Auto-persist state to disk (Railway Volume / .data) after any successful write API call
+  app.use('/api', (req, res, next) => {
+    if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE') {
+      res.on('finish', () => {
+        if (res.statusCode < 400) {
+          persistCurrentState();
+        }
+      });
+    }
+    next();
+  });
+
   // CORS middleware (supports Hybrid Vercel Frontend -> Railway Backend via CORS_ORIGIN)
   const allowedOrigins = (process.env.CORS_ORIGIN || '*')
     .split(',')
@@ -548,6 +614,12 @@ export function createApiApp(): express.Express {
       mode: state.adminMode.mode,
       environment: process.env.NODE_ENV || 'development',
       uptimeSec: Math.round(process.uptime()),
+      persistenceFile: getPersistenceFilePath(),
+      counts: {
+        polygons: state.managedPolygons.length,
+        siteLocations: state.siteLocations.length,
+        users: state.users.length,
+      },
       timestamp: new Date().toISOString(),
     });
   });
