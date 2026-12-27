@@ -422,14 +422,7 @@ function cleanThaiGeoLabel(raw?: string): string {
 }
 
 export function getRegionForProvincePolygon(poly: ManagedPolygon): RegionCode | null {
-  const haystack = [
-    poly.name,
-    poly.attributes.ADM1_TH,
-    poly.attributes.ADM1_EN,
-    poly.attributes.PROVINCE,
-    poly.attributes.REGION,
-    poly.attributes.NAME,
-  ]
+  const haystack = [poly.name, ...Object.values(poly.attributes)]
     .filter(Boolean)
     .join(' ')
     .toLowerCase();
@@ -451,16 +444,8 @@ export function filterDistrictsForProvince(
   const en = (provNameEn || '').replace(/\(.*?\)/g, '').trim().toLowerCase();
   return managedPolygons.filter((p) => {
     if (!p.isActive || p.layerGroup !== 'DISTRICT' || p.polygon.length < 3) return false;
-    const provText = [
-      p.attributes.ADM1_TH,
-      p.attributes.ADM1_EN,
-      p.attributes.PROVINCE,
-      p.attributes.PROV_NAM_T,
-    ]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase();
-    return Boolean((th && provText.includes(th)) || (en && provText.includes(en)));
+    const allText = [p.name, ...Object.values(p.attributes)].filter(Boolean).join(' ').toLowerCase();
+    return Boolean((th && allText.includes(th)) || (en && allText.includes(en)));
   });
 }
 
@@ -473,16 +458,8 @@ export function filterSubdistrictsForProvince(
   const en = (provNameEn || '').replace(/\(.*?\)/g, '').trim().toLowerCase();
   return managedPolygons.filter((p) => {
     if (!p.isActive || p.layerGroup !== 'SUBDISTRICT' || p.polygon.length < 3) return false;
-    const provText = [
-      p.attributes.ADM1_TH,
-      p.attributes.ADM1_EN,
-      p.attributes.PROVINCE,
-      p.attributes.PROV_NAM_T,
-    ]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase();
-    return Boolean((th && provText.includes(th)) || (en && provText.includes(en)));
+    const allText = [p.name, ...Object.values(p.attributes)].filter(Boolean).join(' ').toLowerCase();
+    return Boolean((th && allText.includes(th)) || (en && allText.includes(en)));
   });
 }
 
@@ -505,22 +482,15 @@ export function filterSubdistrictsForDistrict(
 
   return managedPolygons.filter((p) => {
     if (!p.isActive || p.layerGroup !== 'SUBDISTRICT' || p.polygon.length < 3) return false;
-    const provText = [p.attributes.ADM1_TH, p.attributes.ADM1_EN, p.attributes.PROVINCE]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase();
-    if ((pTh || pEn) && provText) {
-      const provOk = Boolean((pTh && provText.includes(pTh)) || (pEn && provText.includes(pEn)));
+    const allText = [p.name, ...Object.values(p.attributes)].filter(Boolean).join(' ').toLowerCase();
+    if (pTh || pEn) {
+      const provOk = Boolean((pTh && allText.includes(pTh)) || (pEn && allText.includes(pEn)));
       if (!provOk) return false;
     }
-    const distText = [p.attributes.ADM2_TH, p.attributes.ADM2_EN, p.attributes.DISTRICT, p.attributes.AMPHOE_T]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase();
     return Boolean(
-      (dThFull && distText.includes(dThFull)) ||
-        (dThShort && distText.includes(dThShort)) ||
-        (dEn && distText.includes(dEn))
+      (dThFull && allText.includes(dThFull)) ||
+        (dThShort && allText.includes(dThShort)) ||
+        (dEn && allText.includes(dEn))
     );
   });
 }

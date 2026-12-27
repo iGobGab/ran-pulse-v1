@@ -119,7 +119,7 @@ export function TrafficInfographicMap({
   const [metricMode, setMetricMode] = useState<MapMetricMode>('traffic_delta');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [basemapMode, setBasemapMode] = useState<BasemapMode>('OSM');
-  const [showLabels, setShowLabels] = useState<boolean>(true);
+  const [showLabels, setShowLabels] = useState<boolean>(false);
   const [labelField, setLabelField] = useState<string>('NAME_METRIC');
   const [resolvedGeoms, setResolvedGeoms] = useState<
     Record<string, { pts: LatLngPoint[]; source: 'CUSTOM' | 'OSM'; attrs?: Record<string, string> }>
@@ -630,22 +630,20 @@ export function TrafficInfographicMap({
             >
               Label: {showLabels ? 'ON' : 'OFF'}
             </button>
-            {showLabels && (
-              <select
-                value={labelField}
-                onChange={(e) => setLabelField(e.target.value)}
-                className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[11px] text-sky-300"
-              >
-                <option value="NAME_METRIC">Name + Metric</option>
-                <option value="NAME_ONLY">Name Only</option>
-                <option value="METRIC_ONLY">Metric Only</option>
-                {availableAttrFields.map((fk) => (
-                  <option key={fk} value={fk}>
-                    Field: {fk}
-                  </option>
-                ))}
-              </select>
-            )}
+            <select
+              value={labelField}
+              onChange={(e) => setLabelField(e.target.value)}
+              className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[11px] text-sky-300"
+            >
+              <option value="NAME_METRIC">Name + Metric</option>
+              <option value="NAME_ONLY">Name Only</option>
+              <option value="METRIC_ONLY">Metric Only</option>
+              {availableAttrFields.map((fk) => (
+                <option key={fk} value={fk}>
+                  Field: {fk}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="flex items-center gap-1 p-1 bg-[#071122] border border-[#1C3254] rounded-md">

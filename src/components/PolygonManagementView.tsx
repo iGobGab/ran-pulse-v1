@@ -127,6 +127,7 @@ export function PolygonManagementView({
   const [mapZoom, setMapZoom] = useState<number>(11.5);
   const [basemapMode, setBasemapMode] = useState<BasemapMode>('OSM');
   const [qgisWmsUrl, setQgisWmsUrl] = useState('http://localhost:8081/cgi-bin/qgis_mapserv.fcgi');
+  const [showMapLabels, setShowMapLabels] = useState<boolean>(false);
   const [labelField, setLabelField] = useState<string>('NAME');
   const [labelMinZoom, setLabelMinZoom] = useState<number>(8.5);
   const [interactionMode, setInteractionMode] = useState<'PAN' | 'DRAW_POLYGON' | 'EDIT_VERTICES'>('PAN');
@@ -894,7 +895,7 @@ export function PolygonManagementView({
         const colors = LAYER_COLORS[p.layerGroup] || LAYER_COLORS.CUSTOM;
         const isBufferTarget = subTab === 'BUFFER_SERVING' && p.polygonId === bufferPolyId;
         const displayLabel =
-          labelField === 'NONE'
+          !showMapLabels || labelField === 'NONE'
             ? ''
             : labelField === 'NAME'
               ? p.name
@@ -920,6 +921,7 @@ export function PolygonManagementView({
     bufferRadiusMeters,
     activeMapLayerIds,
     hiddenLayerIds,
+    showMapLabels,
     labelField,
   ]);
 
@@ -1508,6 +1510,17 @@ export function PolygonManagementView({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowMapLabels((v) => !v)}
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                    showMapLabels
+                      ? 'border-emerald-500/40 bg-emerald-500/20 text-emerald-300'
+                      : 'border-slate-700 bg-slate-950 text-slate-400'
+                  }`}
+                >
+                  Label: {showMapLabels ? 'ON' : 'OFF'}
+                </button>
                 <div className="flex items-center gap-1.5 text-[11px] text-slate-300">
                   <span>Label Field:</span>
                   <select
@@ -1516,7 +1529,6 @@ export function PolygonManagementView({
                     className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-sky-300"
                   >
                     <option value="NAME">NAME (Polygon Name)</option>
-                    <option value="NONE">Hide All Labels</option>
                     {fieldHeaders.map((fh) => (
                       <option key={fh} value={fh}>
                         {fh}
