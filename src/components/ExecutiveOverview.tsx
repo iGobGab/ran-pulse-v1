@@ -471,6 +471,15 @@ export function ExecutiveOverview({
       {/* =================================================================== */}
       {tab === 'executive' && (
         <div className="space-y-5">
+          {/* Top Overview Map: Interactive Geographic Traffic Map (Region -> Province -> District -> Subdistrict) */}
+          <TrafficInfographicMap
+            geo={geoHierarchy}
+            managedPolygons={managedPolygons}
+            onSelectRegion={handleRegionChange}
+            onSelectProvince={handleProvinceChange}
+            onSelectDistrict={setDistrict}
+          />
+
           {/* Executive Health Narrative Banner */}
           <section
             className={`rounded-lg border p-5 flex flex-col lg:flex-row lg:items-center gap-5 ${
@@ -705,15 +714,6 @@ export function ExecutiveOverview({
               </table>
             </div>
           </section>
-
-          {/* Embedded Interactive Traffic Infographic (Region -> Province -> District) */}
-          <TrafficInfographicMap
-            geo={geoHierarchy}
-            managedPolygons={managedPolygons}
-            onSelectRegion={handleRegionChange}
-            onSelectProvince={handleProvinceChange}
-            onSelectDistrict={setDistrict}
-          />
 
           {/* Bottom Split: Congested Sectors by Hour + Active Event / Needs Attention */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

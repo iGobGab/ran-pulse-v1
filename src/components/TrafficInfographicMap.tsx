@@ -8,7 +8,13 @@ import type {
   RegionCode,
 } from '../../shared/types';
 import { TileGisMap, type BasemapMode, type MapPolygonItem } from './TileGisMap';
-import { fetchOpenSourceBoundary, findMatchingManagedPolygon } from '../utils/osmBoundaryLoader';
+import {
+  fetchOpenSourceBoundary,
+  filterSubdistrictsForDistrict,
+  filterSubdistrictsForProvince,
+  findMatchingManagedPolygon,
+  getRegionForProvincePolygon,
+} from '../utils/osmBoundaryLoader';
 
 type MapMetricMode = 'traffic_delta' | 'sum_traffic' | 'users' | 'congested';
 
@@ -98,8 +104,150 @@ export function TrafficInfographicMap({
   const selectedProvinceObj = geo.provinces.find((p) => p.id === geo.selectedProvince);
   const selectedDistrictObj = geo.districts.find((d) => d.id === geo.selectedDistrict);
 
-  // Resolve polygons: Custom ManagedPolygon first -> OpenStreetMap Nominatim boundary fallback
+  // Uploaded Polygons per exact hierarchy rule:
+  // - Overview / Region -> PROVINCE polygons matching that region
+  // - Province -> SUBDISTRICT polygons in that province
+  // - District -> SUBDISTRICT polygons in that district
+  const customHierarchyItems = useMemo(() => {
+    const activeProvinces = managedPolygons.filter(
+      (p) => p.isActive && p.layerGroup === 'PROVINCE' && p.polygon.length >= 3
+    );
+
+    if (geo.selectedDistrict !== 'ALL' && selectedDistrictObj) {
+      const subs = filterSubdistrictsForDistrict(
+        managedPolygons,
+        selectedDistrictObj.nameTh,
+        selectedDistrictObj.nameEn,
+        selectedProvinceObj?.nameTh,
+        selectedProvinceObj?.nameEn
+      );
+      if (subs.length > 0) {
+        const refNode =
+          geo.infographicNodes.find((n) => n.id === geo.selectedDistrict) || geo.infographicNodes[0];
+        return subs.map((p) => ({
+          id: p.polygonId,
+          displayTitle: p.attributes.ADM3_TH || p.attributes.SUBDISTRICT || p.name,
+          pts: p.polygon,
+          attrs: p.attributes,
+          kpiNode: refNode,
+          drillTarget: null as { level: 'REGION' | 'PROVINCE'; id: string } | null,
+        }));
+      }
+    }
+
+    if (geo.selectedProvince !== 'ALL' && selectedProvinceObj) {
+      const subs = filterSubdistrictsForProvince(
+        managedPolygons,
+        selectedProvinceObj.nameTh,
+        selectedProvinceObj.nameEn
+      );
+      if (subs.length > 0) {
+        return subs.map((p) => {
+          const distName = (p.attributes.ADM2_TH || p.attributes.DISTRICT || '').toLowerCase();
+          const matchedDistNode =
+            geo.infographicNodes.find((n) => {
+              const clean = n.nameTh.replace(/\(.*?\)/g, '').replace(/^(อ\.|เขต)/, '').trim().toLowerCase();
+              return clean && distName.includes(clean);
+            }) || geo.infographicNodes[0];
+          return {
+            id: p.polygonId,
+            displayTitle: p.attributes.ADM3_TH || p.attributes.SUBDISTRICT || p.name,
+            pts: p.polygon,
+            attrs: p.attributes,
+            kpiNode: matchedDistNode,
+            drillTarget: null as { level: 'REGION' | 'PROVINCE'; id: string } | null,
+          };
+        });
+      }
+    }
+
+    if (geo.selectedRegion !== 'ALL' && activeProvinces.length > 0) {
+      const inRegion = activeProvinces.filter(
+        (p) => getRegionForProvincePolygon(p) === geo.selectedRegion
+      );
+      if (inRegion.length > 0) {
+        return inRegion.map((p) => {
+          const provName = (p.attributes.ADM1_TH || p.attributes.PROVINCE || p.name).toLowerCase();
+          const matchedProvNode =
+            geo.infographicNodes.find((n) => {
+              const clean = n.nameTh.replace(/\(.*?\)/g, '').replace(/^จ\./, '').trim().toLowerCase();
+              return clean && provName.includes(clean);
+            }) || geo.infographicNodes[0];
+          const matchedProvOption = geo.provinces.find((pr) =>
+            provName.includes(pr.nameTh.replace(/^จ\./, '').trim().toLowerCase())
+          );
+          return {
+            id: p.polygonId,
+            displayTitle: p.attributes.ADM1_TH || p.attributes.PROVINCE || p.name,
+            pts: p.polygon,
+            attrs: p.attributes,
+            kpiNode: matchedProvNode,
+            drillTarget: matchedProvOption
+              ? ({ level: 'PROVINCE', id: matchedProvOption.id } as const)
+              : null,
+          };
+        });
+      }
+    }
+
+    if (geo.selectedRegion === 'ALL' && activeProvinces.length > 0) {
+      return activeProvinces.map((p) => {
+        const reg = getRegionForProvincePolygon(p);
+        const regNode =
+          (reg && geo.infographicNodes.find((n) => n.id === reg)) || geo.infographicNodes[0];
+        return {
+          id: p.polygonId,
+          displayTitle: p.attributes.ADM1_TH || p.attributes.PROVINCE || p.name,
+          pts: p.polygon,
+          attrs: p.attributes,
+          kpiNode: regNode,
+          drillTarget: reg ? ({ level: 'REGION', id: reg } as const) : null,
+        };
+      });
+    }
+
+    return null;
+  }, [
+    managedPolygons,
+    geo.selectedRegion,
+    geo.selectedProvince,
+    geo.selectedDistrict,
+    geo.infographicNodes,
+    geo.provinces,
+    selectedProvinceObj,
+    selectedDistrictObj,
+  ]);
+
+  // Auto-fit map when using uploaded hierarchy polygons
   useEffect(() => {
+    if (!customHierarchyItems || customHierarchyItems.length === 0) return;
+    let fMinLat = Infinity;
+    let fMaxLat = -Infinity;
+    let fMinLng = Infinity;
+    let fMaxLng = -Infinity;
+    for (const item of customHierarchyItems) {
+      for (const pt of item.pts) {
+        if (pt.lat < fMinLat) fMinLat = pt.lat;
+        if (pt.lat > fMaxLat) fMaxLat = pt.lat;
+        if (pt.lng < fMinLng) fMinLng = pt.lng;
+        if (pt.lng > fMaxLng) fMaxLng = pt.lng;
+      }
+    }
+    if (Number.isFinite(fMinLat) && Number.isFinite(fMaxLat)) {
+      const span = Math.max(fMaxLat - fMinLat, fMaxLng - fMinLng);
+      let z = 5.5;
+      if (span < 0.25) z = 11.4;
+      else if (span < 0.8) z = 9.8;
+      else if (span < 2.2) z = 8.4;
+      else if (span < 5.5) z = 7.0;
+      setMapCenter({ lat: (fMinLat + fMaxLat) / 2, lng: (fMinLng + fMaxLng) / 2 });
+      setMapZoom(z);
+    }
+  }, [customHierarchyItems]);
+
+  // Fallback OSM Nominatim loader (only runs when no uploaded polygons match current level)
+  useEffect(() => {
+    if (customHierarchyItems && customHierarchyItems.length > 0) return;
     let cancelled = false;
     const loadBoundaries = async () => {
       const parentNameTh =
@@ -184,19 +332,68 @@ export function TrafficInfographicMap({
     return () => {
       cancelled = true;
     };
-  }, [geo.infographicNodes, geo.selectedRegion, geo.selectedProvince, geo.selectedDistrict, managedPolygons, selectedProvinceObj?.nameTh, selectedRegionObj?.nameTh]);
+  }, [customHierarchyItems, geo.infographicNodes, geo.selectedRegion, geo.selectedProvince, geo.selectedDistrict, managedPolygons, selectedProvinceObj?.nameTh, selectedRegionObj?.nameTh]);
 
   const availableAttrFields = useMemo(() => {
     const keys = new Set<string>();
-    for (const item of Object.values(resolvedGeoms)) {
-      if (item.attrs) {
+    if (customHierarchyItems) {
+      for (const item of customHierarchyItems) {
         for (const k of Object.keys(item.attrs)) keys.add(k);
+      }
+    } else {
+      for (const item of Object.values(resolvedGeoms)) {
+        if (item.attrs) {
+          for (const k of Object.keys(item.attrs)) keys.add(k);
+        }
       }
     }
     return Array.from(keys);
-  }, [resolvedGeoms]);
+  }, [customHierarchyItems, resolvedGeoms]);
 
   const tilePolygons = useMemo<MapPolygonItem[]>(() => {
+    if (customHierarchyItems && customHierarchyItems.length > 0) {
+      return customHierarchyItems.map((item) => {
+        const node = item.kpiNode;
+        const style = node
+          ? getPolygonFill(node, metricMode, geo.compareParams.growthAlertPct, maxTrafficTb, false)
+          : { fill: '#15385A', stroke: '#38BDF8' };
+        const primaryMetricText = node
+          ? metricMode === 'sum_traffic'
+            ? `${node.sumTrafficAfterTb.toFixed(0)} TB`
+            : metricMode === 'users'
+              ? `${node.usersDeltaPct >= 0 ? '+' : ''}${node.usersDeltaPct.toFixed(1)}%`
+              : metricMode === 'congested'
+                ? `${node.congestedSectors} cong`
+                : `${node.trafficDeltaPct >= 0 ? '+' : ''}${node.trafficDeltaPct.toFixed(1)}%`
+          : '';
+
+        let displayName = '';
+        if (showLabels) {
+          if (labelField === 'NAME_METRIC') {
+            displayName = primaryMetricText
+              ? `${item.displayTitle} (${primaryMetricText})`
+              : item.displayTitle;
+          } else if (labelField === 'NAME_ONLY') {
+            displayName = item.displayTitle;
+          } else if (labelField === 'METRIC_ONLY') {
+            displayName = primaryMetricText;
+          } else {
+            const attrVal = item.attrs[labelField];
+            displayName = attrVal || item.displayTitle;
+          }
+        }
+
+        return {
+          polygonId: item.id,
+          name: displayName,
+          isActive: true,
+          polygon: item.pts,
+          strokeColor: style.stroke,
+          fillColor: `${style.fill}99`,
+        };
+      });
+    }
+
     return geo.infographicNodes
       .map((node) => {
         const geom = resolvedGeoms[node.id];
@@ -243,6 +440,7 @@ export function TrafficInfographicMap({
       })
       .filter((x): x is MapPolygonItem => x !== null);
   }, [
+    customHierarchyItems,
     geo.infographicNodes,
     geo.selectedDistrict,
     geo.compareParams.growthAlertPct,
@@ -254,8 +452,10 @@ export function TrafficInfographicMap({
   ]);
 
   const hasCustomSource = useMemo(
-    () => Object.values(resolvedGeoms).some((v) => v.source === 'CUSTOM'),
-    [resolvedGeoms]
+    () =>
+      Boolean(customHierarchyItems && customHierarchyItems.length > 0) ||
+      Object.values(resolvedGeoms).some((v) => v.source === 'CUSTOM'),
+    [customHierarchyItems, resolvedGeoms]
   );
 
   const handleNodeClick = (node: GeoInfographicNode) => {
@@ -474,6 +674,17 @@ export function TrafficInfographicMap({
               polygons={tilePolygons}
               selectedPolygonId={geo.selectedDistrict !== 'ALL' ? geo.selectedDistrict : hoveredId}
               onSelectPolygon={(id) => {
+                if (customHierarchyItems) {
+                  const hit = customHierarchyItems.find((c) => c.id === id);
+                  if (hit?.drillTarget?.level === 'REGION') {
+                    onSelectRegion(hit.drillTarget.id as RegionCode);
+                    return;
+                  }
+                  if (hit?.drillTarget?.level === 'PROVINCE') {
+                    onSelectProvince(hit.drillTarget.id);
+                    return;
+                  }
+                }
                 const node = geo.infographicNodes.find((n) => n.id === id);
                 if (node) handleNodeClick(node);
               }}
@@ -502,7 +713,11 @@ export function TrafficInfographicMap({
                 Surge
               </span>
               <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-300">
-                {hasCustomSource ? 'Source: Custom Polygons + OSM' : 'Source: OpenStreetMap (Auto)'}
+                {customHierarchyItems && customHierarchyItems.length > 0
+                  ? `Source: Uploaded Polygons (${customHierarchyItems.length})`
+                  : hasCustomSource
+                    ? 'Source: Custom Polygons + OSM'
+                    : 'Source: OpenStreetMap (Auto)'}
               </span>
             </div>
             {hoveredNode && (

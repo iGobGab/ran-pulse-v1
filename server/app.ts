@@ -355,11 +355,43 @@ interface AuthenticatedRequest extends Request {
   actor?: AppUser;
 }
 
+const SESSION_HMAC_SECRET =
+  process.env.SESSION_SECRET?.trim() ||
+  process.env.ADMIN_INITIAL_PASSWORD?.trim() ||
+  'ran-pulse-v1-stateless-session-secret';
+
+function createSessionToken(userId: string): string {
+  const exp = Date.now() + 7 * 24 * 60 * 60 * 1000; // 7 days
+  const payload = `v1.${userId}.${exp}`;
+  const sig = crypto
+    .createHmac('sha256', SESSION_HMAC_SECRET)
+    .update(payload)
+    .digest('hex')
+    .slice(0, 32);
+  return `${payload}.${sig}`;
+}
+
+function verifySessionToken(token: string): string | null {
+  const parts = token.split('.');
+  if (parts.length !== 4 || parts[0] !== 'v1') return null;
+  const [, userId, expStr, sig] = parts;
+  const exp = Number(expStr);
+  if (!userId || !Number.isFinite(exp) || Date.now() > exp) return null;
+  const expected = crypto
+    .createHmac('sha256', SESSION_HMAC_SECRET)
+    .update(`v1.${userId}.${expStr}`)
+    .digest('hex')
+    .slice(0, 32);
+  if (sig.length !== expected.length) return null;
+  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+  return userId;
+}
+
 function resolveSessionUser(req: Request): AppUser | undefined {
   const authHeader = req.header('Authorization') || '';
   if (authHeader.startsWith('Bearer ')) {
     const token = authHeader.slice(7).trim();
-    const uid = state.sessions.get(token);
+    const uid = state.sessions.get(token) || verifySessionToken(token);
     if (uid) {
       return state.users.find((u) => u.userId === uid);
     }
@@ -692,7 +724,7 @@ export function createApiApp(): express.Express {
       }
     }
 
-    const token = crypto.randomBytes(24).toString('hex');
+    const token = createSessionToken(user.userId);
     state.sessions.set(token, user.userId);
     user.lastLoginAt = new Date().toISOString();
 

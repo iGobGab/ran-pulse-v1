@@ -352,3 +352,153 @@ export async function fetchOsmPolygonWithAttributes(params: {
     attributes: attrs,
   };
 }
+
+// Complete 77 Thailand Provinces -> RegionCode (BMA, N, NE, CR, ER, SR)
+const PROVINCE_REGION_LOOKUP: Array<{ region: RegionCode; keywords: string[] }> = [
+  {
+    region: 'BMA',
+    keywords: [
+      'กรุงเทพ', 'bangkok', 'นนทบุรี', 'nonthaburi', 'ปทุมธานี', 'pathum thani',
+      'สมุทรปราการ', 'samut prakan', 'สมุทรสาคร', 'samut sakhon', 'นครปฐม', 'nakhon pathom',
+    ],
+  },
+  {
+    region: 'N',
+    keywords: [
+      'เชียงใหม่', 'chiang mai', 'เชียงราย', 'chiang rai', 'ลำปาง', 'lampang',
+      'ลำพูน', 'lamphun', 'แม่ฮ่องสอน', 'mae hong son', 'น่าน', 'nan',
+      'พะเยา', 'phayao', 'แพร่', 'phrae', 'อุตรดิตถ์', 'uttaradit',
+      'ตาก', 'tak', 'สุโขทัย', 'sukhothai', 'พิษณุโลก', 'phitsanulok',
+      'พิจิตร', 'phichit', 'กำแพงเพชร', 'kamphaeng phet', 'เพชรบูรณ์', 'phetchabun',
+      'นครสวรรค์', 'nakhon sawan', 'อุทัยธานี', 'uthai thani',
+    ],
+  },
+  {
+    region: 'NE',
+    keywords: [
+      'ขอนแก่น', 'khon kaen', 'นครราชสีมา', 'nakhon ratchasima', 'อุดรธานี', 'udon thani',
+      'อุบลราชธานี', 'ubon ratchathani', 'บุรีรัมย์', 'buri ram', 'buriram',
+      'สุรินทร์', 'surin', 'ศรีสะเกษ', 'si sa ket', 'sisaket', 'ชัยภูมิ', 'chaiyaphum',
+      'ร้อยเอ็ด', 'roi et', 'มหาสารคาม', 'maha sarakham', 'กาฬสินธุ์', 'kalasin',
+      'สกลนคร', 'sakon nakhon', 'นครพนม', 'nakhon phanom', 'มุกดาหาร', 'mukdahan',
+      'ยโสธร', 'yasothon', 'อำนาจเจริญ', 'amnat charoen', 'หนองคาย', 'nong khai',
+      'หนองบัวลำภู', 'nong bua lam phu', 'เลย', 'loei', 'บึงกาฬ', 'bueng kan',
+    ],
+  },
+  {
+    region: 'ER',
+    keywords: [
+      'ชลบุรี', 'chon buri', 'chonburi', 'ระยอง', 'rayong', 'จันทบุรี', 'chanthaburi',
+      'ตราด', 'trat', 'ฉะเชิงเทรา', 'chachoengsao', 'ปราจีนบุรี', 'prachin buri', 'prachinburi',
+      'สระแก้ว', 'sa kaeo', 'นครนายก', 'nakhon nayok',
+    ],
+  },
+  {
+    region: 'CR',
+    keywords: [
+      'พระนครศรีอยุธยา', 'ayutthaya', 'อ่างทอง', 'ang thong', 'ลพบุรี', 'lop buri', 'lopburi',
+      'สิงห์บุรี', 'sing buri', 'ชัยนาท', 'chai nat', 'สระบุรี', 'saraburi',
+      'สุพรรณบุรี', 'suphan buri', 'กาญจนบุรี', 'kanchanaburi', 'ราชบุรี', 'ratchaburi',
+      'สมุทรสงคราม', 'samut songkhram', 'เพชรบุรี', 'phetchaburi', 'ประจวบคีรีขันธ์', 'prachuap khiri khan',
+    ],
+  },
+  {
+    region: 'SR',
+    keywords: [
+      'ชุมพร', 'chumphon', 'ระนอง', 'ranong', 'สุราษฎร์ธานี', 'surat thani',
+      'พังงา', 'phangnga', 'phang-nga', 'ภูเก็ต', 'phuket', 'กระบี่', 'krabi',
+      'นครศรีธรรมราช', 'nakhon si thammarat', 'ตรัง', 'trang', 'พัทลุง', 'phatthalung',
+      'สตูล', 'satun', 'สงขลา', 'songkhla', 'ปัตตานี', 'pattani', 'ยะลา', 'yala', 'นราธิวาส', 'narathiwat',
+    ],
+  },
+];
+
+function cleanThaiGeoLabel(raw?: string): string {
+  return (raw || '')
+    .replace(/\(.*?\)/g, '')
+    .replace(/^(จ\.|อ\.|ต\.|แขวง|เขต|จังหวัด|อำเภอ|ตำบล|เมือง)/, '')
+    .trim()
+    .toLowerCase();
+}
+
+export function getRegionForProvincePolygon(poly: ManagedPolygon): RegionCode | null {
+  const haystack = [
+    poly.name,
+    poly.attributes.ADM1_TH,
+    poly.attributes.ADM1_EN,
+    poly.attributes.PROVINCE,
+    poly.attributes.REGION,
+    poly.attributes.NAME,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  for (const entry of PROVINCE_REGION_LOOKUP) {
+    if (entry.keywords.some((kw) => haystack.includes(kw))) {
+      return entry.region;
+    }
+  }
+  return null;
+}
+
+export function filterSubdistrictsForProvince(
+  managedPolygons: ManagedPolygon[],
+  provNameTh: string,
+  provNameEn?: string
+): ManagedPolygon[] {
+  const th = cleanThaiGeoLabel(provNameTh);
+  const en = (provNameEn || '').replace(/\(.*?\)/g, '').trim().toLowerCase();
+  return managedPolygons.filter((p) => {
+    if (!p.isActive || p.layerGroup !== 'SUBDISTRICT' || p.polygon.length < 3) return false;
+    const provText = [
+      p.attributes.ADM1_TH,
+      p.attributes.ADM1_EN,
+      p.attributes.PROVINCE,
+      p.attributes.PROV_NAM_T,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return Boolean((th && provText.includes(th)) || (en && provText.includes(en)));
+  });
+}
+
+export function filterSubdistrictsForDistrict(
+  managedPolygons: ManagedPolygon[],
+  distNameTh: string,
+  distNameEn?: string,
+  provNameTh?: string,
+  provNameEn?: string
+): ManagedPolygon[] {
+  const dThFull = (distNameTh || '')
+    .replace(/\(.*?\)/g, '')
+    .replace(/^(อ\.|เขต|อำเภอ)/, '')
+    .trim()
+    .toLowerCase();
+  const dThShort = cleanThaiGeoLabel(distNameTh);
+  const dEn = (distNameEn || '').replace(/\(.*?\)/g, '').trim().toLowerCase();
+  const pTh = cleanThaiGeoLabel(provNameTh);
+  const pEn = (provNameEn || '').replace(/\(.*?\)/g, '').trim().toLowerCase();
+
+  return managedPolygons.filter((p) => {
+    if (!p.isActive || p.layerGroup !== 'SUBDISTRICT' || p.polygon.length < 3) return false;
+    const provText = [p.attributes.ADM1_TH, p.attributes.ADM1_EN, p.attributes.PROVINCE]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    if ((pTh || pEn) && provText) {
+      const provOk = Boolean((pTh && provText.includes(pTh)) || (pEn && provText.includes(pEn)));
+      if (!provOk) return false;
+    }
+    const distText = [p.attributes.ADM2_TH, p.attributes.ADM2_EN, p.attributes.DISTRICT, p.attributes.AMPHOE_T]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return Boolean(
+      (dThFull && distText.includes(dThFull)) ||
+        (dThShort && distText.includes(dThShort)) ||
+        (dEn && distText.includes(dEn))
+    );
+  });
+}
