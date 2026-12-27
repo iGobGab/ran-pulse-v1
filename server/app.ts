@@ -3325,7 +3325,7 @@ export function createApiApp(): express.Express {
 
     const siteMap = new Map<string, SiteLocationRecord>();
     for (const site of state.siteLocations) {
-      siteMap.set(buildSiteLocationKey(site), site);
+      siteMap.set(buildSiteLocationKey(site.LOCATION_ID, site.SITE_CODE, site.SYSTEM), site);
     }
 
     const nowIso = new Date().toISOString();
