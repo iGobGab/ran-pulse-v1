@@ -115,6 +115,7 @@ export function PolygonManagementView({
 
   // Filters & Selection (Table -> Field -> Value Filter)
   const [layerFilter, setLayerFilter] = useState<string>('ALL');
+  const [uploadTableName, setUploadTableName] = useState<string>('');
   const [filterField, setFilterField] = useState<string>('ALL_FIELDS');
   const [filterFieldValue, setFilterFieldValue] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
@@ -273,8 +274,21 @@ export function PolygonManagementView({
     }
   };
 
+  const customTableNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const p of polygons) {
+      if (p.tableName && !LAYER_GROUPS.includes(p.tableName as PolygonLayerGroup)) {
+        names.add(p.tableName);
+      }
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [polygons]);
+
   const tablePolygonsForFilter = useMemo(
-    () => (layerFilter === 'ALL' ? polygons : polygons.filter((p) => p.layerGroup === layerFilter)),
+    () =>
+      layerFilter === 'ALL'
+        ? polygons
+        : polygons.filter((p) => p.layerGroup === layerFilter || p.tableName === layerFilter),
     [polygons, layerFilter]
   );
 
@@ -299,7 +313,9 @@ export function PolygonManagementView({
   const filteredPolygons = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     return polygons.filter((p) => {
-      if (layerFilter !== 'ALL' && p.layerGroup !== layerFilter) return false;
+      if (layerFilter !== 'ALL' && p.layerGroup !== layerFilter && p.tableName !== layerFilter) {
+        return false;
+      }
       if (statusFilter === 'ACTIVE' && !p.isActive) return false;
       if (statusFilter === 'INACTIVE' && p.isActive) return false;
       if (filterField !== 'ALL_FIELDS' && filterFieldValue !== 'ALL') {
@@ -668,6 +684,7 @@ export function PolygonManagementView({
         dbfBase64,
         midTextContent,
         layerGroup: editLayerGroup,
+        tableName: uploadTableName.trim() || undefined,
         bufferMeters: editBufferMeters,
       });
 
@@ -995,11 +1012,18 @@ export function PolygonManagementView({
                     setLayerFilter(next);
                     setFilterField('ALL_FIELDS');
                     setFilterFieldValue('ALL');
-                    if (next !== 'ALL') setEditLayerGroup(next as PolygonLayerGroup);
+                    if (LAYER_GROUPS.includes(next as PolygonLayerGroup)) {
+                      setEditLayerGroup(next as PolygonLayerGroup);
+                    }
                   }}
                   className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200"
                 >
-                  <option value="ALL">All 8 Tables</option>
+                  <option value="ALL">All Tables ({polygons.length})</option>
+                  {customTableNames.map((tn) => (
+                    <option key={`tbl-${tn}`} value={tn}>
+                      📁 {tn} ({polygons.filter((p) => p.tableName === tn).length})
+                    </option>
+                  ))}
                   {LAYER_GROUPS.map((lg) => (
                     <option key={lg} value={lg}>
                       {lg} ({polygons.filter((p) => p.layerGroup === lg).length})
@@ -1018,7 +1042,15 @@ export function PolygonManagementView({
               </div>
 
               {canManagePolygons && (
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="space-y-1.5">
+                  <input
+                    type="text"
+                    value={uploadTableName}
+                    onChange={(e) => setUploadTableName(e.target.value)}
+                    placeholder="ตั้งชื่อ Table ก่อน Upload (เช่น TH_PROVINCE, BKK_DISTRICT — ว่างไว้ใช้ชื่อไฟล์)"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-lime-200 placeholder:text-slate-500"
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5">
                   <label
                     title="รองรับ .geojson, .json, .shp (+ .dbf), .mif/.tab (+ .mid), .kml, .wkt"
                     className={`inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2 py-1.5 text-[11px] font-medium text-sky-300 ${
@@ -1108,6 +1140,8 @@ export function PolygonManagementView({
                       {osmImporting ? 'Fetching OSM...' : 'Fetch & Save'}
                     </button>
                   </div>
+                </div>
+              )}
                 </div>
               )}
             </div>

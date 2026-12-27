@@ -946,6 +946,7 @@ export interface PolygonUploadVersion {
   fileName: string;
   sourceFormat: PolygonSourceFormat;
   layerGroup: PolygonLayerGroup;
+  tableName?: string;
   polygonCount: number;
   uploadedBy: string;
   uploadedByUserId: string;
@@ -961,6 +962,7 @@ export interface ManagedPolygon {
   polygonId: string;
   name: string;
   layerGroup: PolygonLayerGroup;
+  tableName?: string;
   geometryType?: 'POLYGON' | 'LINE';
   isActive: boolean;
   bufferMeters: number;

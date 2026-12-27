@@ -596,6 +596,7 @@ export const ranApi = {
       dbfBase64?: string;
       midTextContent?: string;
       layerGroup: PolygonLayerGroup;
+      tableName?: string;
       bufferMeters?: number;
     }
   ) =>
@@ -646,7 +647,7 @@ export const ranApi = {
       body: JSON.stringify(body),
     }),
 
-  clearPolygons: (actorUserId: string, layerGroup: PolygonLayerGroup | 'ALL' = 'ALL') =>
+  clearPolygons: (actorUserId: string, layerGroup: string = 'ALL') =>
     apiFetch<PolygonDirectoryResponse>('/polygons/clear', actorUserId, {
       method: 'POST',
       body: JSON.stringify({ layerGroup }),

@@ -2884,6 +2884,7 @@ export function createApiApp(): express.Express {
       dbfBase64?: string;
       midTextContent?: string;
       layerGroup?: PolygonLayerGroup;
+      tableName?: string;
       bufferMeters?: number;
     };
 
@@ -2916,12 +2917,16 @@ export function createApiApp(): express.Express {
       const versionId = `VER-${String(versionNum).padStart(4, '0')}`;
       const versionLabel = `v${versionNum}`;
       const layerGroup = body.layerGroup || 'CUSTOM';
+      const tableName =
+        (body.tableName || '').trim() ||
+        fileName.replace(/\.(geo)?json$|\.(shp|tab|mif|kml|wkt)$/i, '') ||
+        layerGroup;
       const bufferMeters = Number.isFinite(Number(body.bufferMeters))
         ? Math.max(0, Number(body.bufferMeters))
         : 0;
 
       const createdPolygons: ManagedPolygon[] = [];
-      for (let i = 0; i < Math.min(parsed.items.length, 500); i++) {
+      for (let i = 0; i < Math.min(parsed.items.length, 1500); i++) {
         const item = parsed.items[i];
         for (const k of Object.keys(item.attributes)) {
           if (!state.polygonFieldHeaders.includes(k)) {
@@ -2932,6 +2937,7 @@ export function createApiApp(): express.Express {
           polygonId: `POLY-${Date.now().toString().slice(-6)}-${i + 1}`,
           name: item.name,
           layerGroup,
+          tableName,
           isActive: true,
           bufferMeters,
           polygon: item.polygon,
@@ -2940,8 +2946,6 @@ export function createApiApp(): express.Express {
           sourceType: 'GEOJSON_IMPORT',
           sourceFormat: parsed.format,
           uploadVersionId: versionId,
-          geoJsonFeature:
-            item.geoJsonFeature || toGeoJsonPolygonFeature(item.polygon, { NAME: item.name, ...item.attributes }),
           updatedBy: `${actor.displayName} (${actor.role})`,
           updatedAt: nowIso,
         };
@@ -2955,6 +2959,7 @@ export function createApiApp(): express.Express {
         fileName,
         sourceFormat: parsed.format,
         layerGroup,
+        tableName,
         polygonCount: createdPolygons.length,
         uploadedBy: `${actor.displayName} (${actor.role})`,
         uploadedByUserId: actor.userId,
@@ -3161,13 +3166,15 @@ export function createApiApp(): express.Express {
 
   app.post('/api/v1/polygons/clear', requirePermission('serving_cell:manage'), (req: AuthenticatedRequest, res) => {
     const actor = req.actor!;
-    const layerGroup = (req.body as { layerGroup?: PolygonLayerGroup | 'ALL' })?.layerGroup || 'ALL';
+    const target = ((req.body as { layerGroup?: string })?.layerGroup || 'ALL').trim();
     const beforeCount = state.managedPolygons.length;
-    if (layerGroup === 'ALL') {
+    if (target === 'ALL') {
       state.managedPolygons = [];
       state.polygonUploadVersions = [];
     } else {
-      state.managedPolygons = state.managedPolygons.filter((p) => p.layerGroup !== layerGroup);
+      state.managedPolygons = state.managedPolygons.filter(
+        (p) => (p.tableName || p.layerGroup) !== target && p.layerGroup !== target
+      );
     }
     const removedCount = beforeCount - state.managedPolygons.length;
     recordAudit({
@@ -3176,9 +3183,9 @@ export function createApiApp(): express.Express {
       actorRole: actor.role,
       action: 'POLYGON_CLEAR',
       objectType: 'managed_polygon',
-      objectId: layerGroup,
+      objectId: target,
       outcome: 'ALLOWED',
-      reason: `Cleared ${removedCount} polygons from ${layerGroup}.`,
+      reason: `Cleared ${removedCount} polygons from ${target}.`,
     });
     res.json(buildPolygonDirectory());
   });

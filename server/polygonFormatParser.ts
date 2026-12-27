@@ -107,6 +107,16 @@ export function buildGeoJsonFeatureCollection(
   };
 }
 
+function simplifyLatLngRing(pts: LatLngPoint[], maxPts = 180): LatLngPoint[] {
+  if (pts.length <= maxPts) return pts;
+  const step = Math.ceil(pts.length / maxPts);
+  const out: LatLngPoint[] = [];
+  for (let i = 0; i < pts.length; i += step) {
+    out.push(pts[i]);
+  }
+  return out.length >= 3 ? out : pts.slice(0, maxPts);
+}
+
 function pickFeatureName(attrs: Record<string, string>, fallback: string): string {
   return (
     attrs.SUBDISTRICT ||
@@ -169,11 +179,12 @@ function parseGeoJson(text: string, baseName: string): ParsedPolygonInput[] {
     }
 
     for (let rIdx = 0; rIdx < rings.length; rIdx++) {
-      const pts: LatLngPoint[] = rings[rIdx]
+      const rawPts: LatLngPoint[] = rings[rIdx]
         .filter((c) => Array.isArray(c) && c.length >= 2)
         .map((c) => normalizeCoordToWgs84(Number(c[0]), Number(c[1])))
         .filter((pt): pt is LatLngPoint => pt !== null);
-      if (pts.length < 3) continue;
+      if (rawPts.length < 3) continue;
+      const pts = simplifyLatLngRing(rawPts);
 
       const name = pickFeatureName(
         attrs,
@@ -279,15 +290,16 @@ function parseShapefile(
             if (pt) pts.push(pt);
           }
           if (pts.length >= 3) {
+            const simplifiedPts = simplifyLatLngRing(pts);
             const name = pickFeatureName(
               attrs,
               numParts > 1 ? `${baseName}_${recordIdx + 1}_${p + 1}` : `${baseName}_${recordIdx + 1}`
             );
             results.push({
               name,
-              polygon: pts,
+              polygon: simplifiedPts,
               attributes: attrs,
-              geoJsonFeature: toGeoJsonPolygonFeature(pts, { NAME: name, ...attrs }),
+              geoJsonFeature: toGeoJsonPolygonFeature(simplifiedPts, { NAME: name, ...attrs }),
             });
           }
         }
