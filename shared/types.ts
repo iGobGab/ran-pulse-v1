@@ -262,6 +262,32 @@ export interface LongTermPlan {
   estimatedImpact: string;
 }
 
+export interface MaeExecutionDispatch {
+  dispatchId: string;
+  caseId: string;
+  cellId: string;
+  vendor: VendorType;
+  recipientEmail: string;
+  ccEmails: string[];
+  subject: string;
+  emailBody: string;
+  maeEndpoint: string;
+  maeApiPayload: {
+    neName: string;
+    vendor: VendorType;
+    mmlCommands: string[];
+    dryRun: boolean;
+    changeTicketRef: string;
+  };
+  status: 'EMAIL_SENT_PENDING_OP' | 'MAE_EXECUTED' | 'MAE_FAILED';
+  sentBy: string;
+  sentAt: string;
+  executedBy: string | null;
+  executedAt: string | null;
+  maeResponseCode: string | null;
+  maeResponseMessage: string | null;
+}
+
 export interface RcaCase {
   caseId: string;
   areaId: string;
@@ -296,6 +322,7 @@ export interface RcaCase {
   decidedAt: string | null;
   createdAt: string;
   isLiveAiGenerated: boolean;
+  maeDispatch?: MaeExecutionDispatch | null;
 }
 
 export interface RatBreakdown {
@@ -783,6 +810,7 @@ export interface SiteLocationRecord {
   updatedByRole: RbacRole;
   updatedAt: string;
   lastAction: 'INSERT' | 'UPDATE';
+  customFields?: Record<string, string>;
 }
 
 export interface SiteLocationUploadBatch {
@@ -819,6 +847,12 @@ export interface SiteLocationDirectoryResponse {
     statuses: string[];
   };
   records: SiteLocationRecord[];
+  pagination?: {
+    page: number;
+    pageSize: number;
+    total: number;
+    totalPages: number;
+  };
   uploadHistory: SiteLocationUploadBatch[];
 }
 
@@ -872,4 +906,109 @@ export interface AdminModeStateResponse {
   impersonatedUserId: string | null;
   testUsers: AppUser[];
   modeHistory: AdminModeEvent[];
+}
+
+// =============================================================================
+// POLYGON MANAGEMENT, DYNAMIC ATTRIBUTES & SPATIAL MASTER MAPPING
+// =============================================================================
+export type PolygonLayerGroup =
+  | 'SUBDISTRICT'
+  | 'DISTRICT'
+  | 'PROVINCE'
+  | 'REGION'
+  | 'EXPRESSWAY'
+  | 'MASS_TRANSIT'
+  | 'EVENT_AREA'
+  | 'CUSTOM';
+
+export type PolygonSourceFormat =
+  | 'GEOJSON'
+  | 'SHP'
+  | 'TAB'
+  | 'MIF'
+  | 'KML'
+  | 'WKT'
+  | 'DRAWN'
+  | 'SEED';
+
+export interface GeoJsonPolygonFeature {
+  type: 'Feature';
+  properties: Record<string, string>;
+  geometry: {
+    type: 'Polygon';
+    coordinates: number[][][];
+  };
+}
+
+export interface PolygonUploadVersion {
+  versionId: string;
+  versionLabel: string;
+  fileName: string;
+  sourceFormat: PolygonSourceFormat;
+  layerGroup: PolygonLayerGroup;
+  polygonCount: number;
+  uploadedBy: string;
+  uploadedByUserId: string;
+  uploadedByRole: RbacRole;
+  uploadedAt: string;
+  geojsonFeatureCollection: {
+    type: 'FeatureCollection';
+    features: GeoJsonPolygonFeature[];
+  };
+}
+
+export interface ManagedPolygon {
+  polygonId: string;
+  name: string;
+  layerGroup: PolygonLayerGroup;
+  geometryType?: 'POLYGON' | 'LINE';
+  isActive: boolean;
+  bufferMeters: number;
+  polygon: LatLngPoint[];
+  areaSqKm: number;
+  attributes: Record<string, string>;
+  sourceType: 'DRAWN' | 'GEOJSON_IMPORT' | 'SEED';
+  sourceFormat?: PolygonSourceFormat;
+  uploadVersionId?: string;
+  geoJsonFeature?: GeoJsonPolygonFeature;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface PolygonFieldMappingRule {
+  polygonField: string;
+  targetField: string;
+}
+
+export interface PolygonSpatialMatchRow {
+  targetType: 'SITE' | 'CELL';
+  targetId: string; // site_code or cell_name
+  recordKey: string;
+  locationId?: string;
+  system?: string;
+  lat: number;
+  lng: number;
+  matchedPolygonId: string;
+  matchedPolygonName: string;
+  matchedLayerGroup: PolygonLayerGroup;
+  matchType: 'INSIDE_POLYGON' | 'BEAM_INTERSECT' | 'BUFFER_PROXIMITY';
+  distanceMeters: number;
+  proposedUpdates: Array<{
+    targetField: string;
+    oldValue: string;
+    newValue: string;
+  }>;
+}
+
+export interface PolygonDirectoryResponse {
+  polygons: ManagedPolygon[];
+  fieldHeaders: string[];
+  masterSiteFields: string[];
+  uploadVersions: PolygonUploadVersion[];
+  summary: {
+    totalPolygons: number;
+    activePolygons: number;
+    inactivePolygons: number;
+    layerCounts: Record<string, number>;
+  };
 }

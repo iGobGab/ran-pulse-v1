@@ -21,9 +21,15 @@ import type {
   IngestionOpsResponse,
   LatLngPoint,
   LocationBoundaryZone,
+  MaeExecutionDispatch,
+  ManagedPolygon,
   MassTransitCategory,
   NetworkOverviewResponse,
   PermissionCode,
+  PolygonDirectoryResponse,
+  PolygonFieldMappingRule,
+  PolygonLayerGroup,
+  PolygonUploadVersion,
   RatBreakdown,
   RatType,
   RbacAdminResponse,
@@ -85,6 +91,18 @@ import {
   getCategoryLabelTh,
   MASS_TRANSIT_CATEGORIES,
 } from './spatialServingCell.ts';
+import {
+  createInitialManagedPolygons,
+  DEFAULT_POLYGON_FIELD_HEADERS,
+  MASTER_SITE_TARGET_FIELDS,
+  runPolygonSpatialMapping,
+} from './polygonManager.ts';
+import {
+  attachGeoJsonToSeedPolygons,
+  buildGeoJsonFeatureCollection,
+  parsePolygonUpload,
+  toGeoJsonPolygonFeature,
+} from './polygonFormatParser.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -107,9 +125,25 @@ function verifyPassword(plain: string, storedHash: string): boolean {
 const initialPasswordHashes = new Map<string, string>();
 for (const u of INITIAL_USERS) {
   if (!u.isTestAccount) {
-    const defaultPwd = DEFAULT_PROD_PASSWORDS[u.username] || 'ran1234';
+    const adminEnvPwd =
+      u.username === 'admin' ? process.env.ADMIN_INITIAL_PASSWORD?.trim() : undefined;
+    const defaultPwd = adminEnvPwd || DEFAULT_PROD_PASSWORDS[u.username] || 'ran1234';
     initialPasswordHashes.set(u.userId, hashPassword(defaultPwd));
   }
+}
+
+function isDemoLoginEnabled(): boolean {
+  if (process.env.ENABLE_DEMO_LOGIN !== undefined) {
+    return process.env.ENABLE_DEMO_LOGIN.toLowerCase() !== 'false';
+  }
+  return process.env.NODE_ENV !== 'production';
+}
+
+function isHeaderActorFallbackAllowed(): boolean {
+  if (process.env.ALLOW_HEADER_ACTOR !== undefined) {
+    return process.env.ALLOW_HEADER_ACTOR.toLowerCase() === 'true';
+  }
+  return process.env.NODE_ENV !== 'production';
 }
 
 // In-memory Synthetic Mock Store (Strict Cloud Boundary: Synthetic Mock Data Only)
@@ -126,6 +160,10 @@ const state = {
   rolePermissions: cloneRolePermissionMatrix(),
   auditLogs: INITIAL_AUDIT_LOGS.map((a) => ({ ...a })),
   zones: createInitialTransportZones(CELLS),
+  managedPolygons: [] as ManagedPolygon[],
+  polygonUploadVersions: [] as PolygonUploadVersion[],
+  polygonFieldHeaders: [...DEFAULT_POLYGON_FIELD_HEADERS],
+  masterSiteFields: [...MASTER_SITE_TARGET_FIELDS],
   siteLocations: INITIAL_SITE_LOCATIONS.map((s) => ({ ...s })),
   siteUploadHistory: INITIAL_SITE_UPLOAD_HISTORY.map((b) => ({ ...b })),
   adminMode: {
@@ -293,7 +331,7 @@ function requirePermission(permission: PermissionCode) {
       } else {
         actor = sessionUser;
       }
-    } else {
+    } else if (isHeaderActorFallbackAllowed()) {
       const actorHeader = req.header('X-Actor-User-Id');
       if (actorHeader) {
         actor = state.users.find((u) => u.userId === actorHeader);
@@ -328,6 +366,11 @@ function requirePermission(permission: PermissionCode) {
     }
 
     if (!roleHasPermission(actor.role, permission, state.rolePermissions)) {
+      const allowedRoles = (Object.keys(state.rolePermissions) as RbacRole[]).filter((r) =>
+        roleHasPermission(r, permission, state.rolePermissions)
+      );
+      const allowedRolesText =
+        allowedRoles.length > 0 ? allowedRoles.join(', ') : 'ไม่มี Role ใดได้รับสิทธิ์นี้';
       recordAudit({
         actorUserId: actor.userId,
         actorName: actor.displayName,
@@ -336,12 +379,13 @@ function requirePermission(permission: PermissionCode) {
         objectType: 'endpoint',
         objectId: req.path,
         outcome: 'DENIED',
-        reason: `Role ${actor.role} lacks required permission "${permission}" (Default Deny).`,
+        reason: `Role ${actor.role} lacks required permission "${permission}" (Allowed roles: ${allowedRolesText}).`,
       });
       res.status(403).json({
         code: 'RBAC_FORBIDDEN',
-        message: `Access Denied: Role ${actor.role} does not have permission "${permission}".`,
+        message: `Access Denied: Role ${actor.role} does not have permission "${permission}". ต้องใช้ Role: ${allowedRolesText}`,
         requiredPermission: permission,
+        allowedRoles,
       });
       return;
     }
@@ -354,11 +398,12 @@ function requirePermission(permission: PermissionCode) {
 // Middleware for Admin Mode endpoints: validates the real signed-in Admin identity
 function requireRealAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   const sessionUser = resolveSessionUser(req);
-  const admin =
-    sessionUser ??
-    state.users.find(
-      (u) => u.userId === (req.header('X-Real-Admin-Id') || req.header('X-Actor-User-Id'))
-    );
+  const headerAdmin = isHeaderActorFallbackAllowed()
+    ? state.users.find(
+        (u) => u.userId === (req.header('X-Real-Admin-Id') || req.header('X-Actor-User-Id'))
+      )
+    : undefined;
+  const admin = sessionUser ?? headerAdmin;
 
   if (!admin) {
     res.status(401).json({
@@ -468,7 +513,7 @@ function buildAreaOverviewRows(latestMap: Map<string, CellHourlyPoint>, ratFilte
 export function createApiApp(): express.Express {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '10mb' }));
+  app.use(express.json({ limit: '150mb' }));
 
   // CORS middleware (supports Hybrid Vercel Frontend -> Railway Backend via CORS_ORIGIN)
   const allowedOrigins = (process.env.CORS_ORIGIN || '*')
@@ -663,7 +708,22 @@ export function createApiApp(): express.Express {
     res.json({ ok: true });
   });
 
-  app.get('/api/v1/auth/identities', (_req, res) => {
+  app.get('/api/v1/auth/config', (_req, res) => {
+    res.json({
+      demoLoginEnabled: isDemoLoginEnabled(),
+      environment: process.env.NODE_ENV || 'development',
+    });
+  });
+
+  app.get('/api/v1/auth/identities', (req, res) => {
+    // In hardened production mode (ENABLE_DEMO_LOGIN=false), require authenticated session
+    if (!isDemoLoginEnabled() && !resolveSessionUser(req)) {
+      res.status(401).json({
+        code: 'AUTH_REQUIRED',
+        message: 'Directory listing requires authentication when demo login is disabled.',
+      });
+      return;
+    }
     res.json({
       identities: state.users.map((u) => ({
         userId: u.userId,
@@ -1472,6 +1532,207 @@ export function createApiApp(): express.Express {
     });
   });
 
+  // Send Email to Operation Team with MAE MML API Payload
+  app.post('/api/v1/rca/cases/:caseId/send-operation-email', (req: AuthenticatedRequest, res) => {
+    const authUser = resolveSessionUser(req) ??
+      state.users.find((u) => u.userId === req.header('X-Actor-User-Id'));
+
+    if (!authUser) {
+      res.status(401).json({ code: 'AUTH_REQUIRED', message: 'Authentication required.' });
+      return;
+    }
+
+    const actor =
+      authUser.role === 'ADMINISTRATOR' &&
+      authUser.isEnabled &&
+      state.adminMode.mode === 'TEST' &&
+      state.adminMode.impersonatedUserId
+        ? state.users.find((u) => u.userId === state.adminMode.impersonatedUserId) ?? authUser
+        : authUser;
+
+    if (!actor.isEnabled) {
+      res.status(403).json({ code: 'ACCOUNT_DISABLED', message: 'Account is disabled.' });
+      return;
+    }
+
+    const canSend =
+      roleHasPermission(actor.role, 'rca:draft', state.rolePermissions) ||
+      roleHasPermission(actor.role, 'rca:approve', state.rolePermissions) ||
+      roleHasPermission(actor.role, 'rca:dispatch_ticket', state.rolePermissions);
+
+    if (!canSend) {
+      recordAudit({
+        actorUserId: actor.userId,
+        actorName: actor.displayName,
+        actorRole: actor.role,
+        action: 'POST /api/v1/rca/cases/:caseId/send-operation-email',
+        objectType: 'rca_case',
+        objectId: req.params.caseId,
+        outcome: 'DENIED',
+        reason: `Role ${actor.role} cannot send Operation Team MAE email.`,
+      });
+      res.status(403).json({
+        code: 'RBAC_FORBIDDEN',
+        message: `Access Denied: Role ${actor.role} does not have permission to send Operation Team email.`,
+      });
+      return;
+    }
+
+    const { caseId } = req.params;
+    const rcaCase = state.rcaCases.find((c) => c.caseId === caseId);
+    if (!rcaCase) {
+      res.status(404).json({ code: 'NOT_FOUND', message: `RCA Case "${caseId}" not found.` });
+      return;
+    }
+
+    if (!['APPROVED', 'DISPATCHED'].includes(rcaCase.status)) {
+      res.status(400).json({
+        code: 'APPROVAL_REQUIRED_BEFORE_MAE_EMAIL',
+        message: 'HITL Gate: RCA Case must be APPROVED before emailing Operation Team for MAE MML execution.',
+      });
+      return;
+    }
+
+    if (rcaCase.shortTermAction.prohibitRfTuning || !rcaCase.shortTermAction.mmlDraft) {
+      res.status(400).json({
+        code: 'HARDWARE_GUARDRAIL_LOCKED',
+        message:
+          'SOP Safety Guardrail: RF parameter change via MAE is prohibited for active hardware/VSWR faults (or no MML draft exists). Dispatch OM Field Ticket instead.',
+      });
+      return;
+    }
+
+    const recipientEmail =
+      typeof req.body?.recipientEmail === 'string' && req.body.recipientEmail.includes('@')
+        ? req.body.recipientEmail.trim()
+        : 'anucha.r@telco-intranet.local';
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
+
+    const mmlCommands = rcaCase.shortTermAction.mmlDraft
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith('/*'));
+
+    const dispatchId = `MAE-REQ-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(
+      Math.floor(100 + Math.random() * 899)
+    )}`;
+    const maeEndpoint = 'https://mae-northbound.telco-intranet.local/api/v2/mml/execute';
+    const maeApiPayload = {
+      neName: rcaCase.cellId,
+      vendor: rcaCase.vendor,
+      mmlCommands,
+      dryRun: false,
+      changeTicketRef: rcaCase.caseId,
+    };
+
+    const subject = `[ACTION REQUIRED][MAE MML Change] ${rcaCase.cellId} (${rcaCase.vendor} ${rcaCase.rat}) — ${rcaCase.caseId}`;
+    const emailBody = [
+      `Dear Operation Team (${recipientEmail}),`,
+      '',
+      `HITL Approver (${rcaCase.approvedByName || 'Approver'}) has approved the MML remediation for ${rcaCase.cellId}.`,
+      `Please review and execute the MAE Northbound API below to apply the parameter change:`,
+      '',
+      `• Case ID: ${rcaCase.caseId}`,
+      `• Fault Category: ${rcaCase.faultCategory}`,
+      `• MAE Endpoint: POST ${maeEndpoint}`,
+      `• Payload:\n${JSON.stringify(maeApiPayload, null, 2)}`,
+      note ? `\n• Engineer Note: ${note}` : '',
+      '',
+      `Sent by: ${actor.displayName} (${actor.role})`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const dispatch: MaeExecutionDispatch = {
+      dispatchId,
+      caseId: rcaCase.caseId,
+      cellId: rcaCase.cellId,
+      vendor: rcaCase.vendor,
+      recipientEmail,
+      ccEmails: ['noc-24x7@telco-intranet.local', 'ran-governance@telco-intranet.local'],
+      subject,
+      emailBody,
+      maeEndpoint,
+      maeApiPayload,
+      status: 'EMAIL_SENT_PENDING_OP',
+      sentBy: `${actor.displayName} (${actor.role})`,
+      sentAt: new Date().toISOString(),
+      executedBy: null,
+      executedAt: null,
+      maeResponseCode: null,
+      maeResponseMessage: null,
+    };
+
+    rcaCase.maeDispatch = dispatch;
+
+    recordAudit({
+      actorUserId: actor.userId,
+      actorName: actor.displayName,
+      actorRole: actor.role,
+      action: 'MAE_OPERATION_EMAIL_SENT',
+      objectType: 'rca_case',
+      objectId: rcaCase.caseId,
+      outcome: 'ALLOWED',
+      reason: `Sent MAE MML execution email (${dispatchId}) to Operation Team (${recipientEmail}) for ${rcaCase.cellId}.`,
+    });
+
+    res.json(rcaCase);
+  });
+
+  // Operation Team executes MAE API to apply MML value change in MAE
+  app.post(
+    '/api/v1/rca/cases/:caseId/execute-mae',
+    requirePermission('rca:dispatch_ticket'),
+    (req: AuthenticatedRequest, res) => {
+      const actor = req.actor!;
+      const { caseId } = req.params;
+      const rcaCase = state.rcaCases.find((c) => c.caseId === caseId);
+      if (!rcaCase) {
+        res.status(404).json({ code: 'NOT_FOUND', message: `RCA Case "${caseId}" not found.` });
+        return;
+      }
+
+      if (!rcaCase.maeDispatch) {
+        res.status(400).json({
+          code: 'OPERATION_EMAIL_REQUIRED',
+          message: 'Please send the Operation Team email first before executing the MAE MML API.',
+        });
+        return;
+      }
+
+      if (rcaCase.shortTermAction.prohibitRfTuning) {
+        res.status(400).json({
+          code: 'HARDWARE_GUARDRAIL_LOCKED',
+          message: 'Blocked by SOP Safety Guardrail: RF tuning MML cannot be executed on MAE while VSWR/RTWP alarm is active.',
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const cmdCount = rcaCase.maeDispatch.maeApiPayload.mmlCommands.length;
+      rcaCase.maeDispatch.status = 'MAE_EXECUTED';
+      rcaCase.maeDispatch.executedBy = `${actor.displayName} (${actor.role})`;
+      rcaCase.maeDispatch.executedAt = nowIso;
+      rcaCase.maeDispatch.maeResponseCode = '200 OK (MAE_COMMITTED)';
+      rcaCase.maeDispatch.maeResponseMessage = `Executed ${cmdCount} MML command(s) on ${rcaCase.vendor} MAE for NE ${rcaCase.cellId}. Parameter value updated successfully.`;
+      rcaCase.status = 'DISPATCHED';
+      rcaCase.decidedAt = nowIso;
+
+      recordAudit({
+        actorUserId: actor.userId,
+        actorName: actor.displayName,
+        actorRole: actor.role,
+        action: 'MAE_MML_API_EXECUTED',
+        objectType: 'mae_api',
+        objectId: rcaCase.maeDispatch.dispatchId,
+        outcome: 'ALLOWED',
+        reason: `Operation Team (${actor.displayName}) executed MAE API (${cmdCount} MML commands) for ${rcaCase.cellId}.`,
+      });
+
+      res.json(rcaCase);
+    }
+  );
+
   // ===========================================================================
   // SCREEN 3: DATA OPERATIONS & SCHEMA MAPPING
   // ===========================================================================
@@ -1723,6 +1984,9 @@ export function createApiApp(): express.Express {
           row.LOCATION_CODE,
           row.LOCATION_NAME_TH,
           row.LOCATION_NAME_EN,
+          String(row.LATITUDE_WGS84),
+          String(row.LONGITUDE_WGS84),
+          `${row.LATITUDE_WGS84},${row.LONGITUDE_WGS84}`,
           row.SITE_CODE,
           row.SITE_NAME_TH,
           row.SITE_NAME_EN,
@@ -1746,6 +2010,15 @@ export function createApiApp(): express.Express {
       b.updatedAt.localeCompare(a.updatedAt)
     )[0];
 
+    const returnAll = String(req.query.all || 'false').toLowerCase() === 'true';
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const pageSize = Math.min(500, Math.max(10, parseInt(String(req.query.pageSize || '50'), 10) || 50));
+    const total = sortedRecords.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const pagedRecords = returnAll
+      ? sortedRecords
+      : sortedRecords.slice((page - 1) * pageSize, page * pageSize);
+
     const payload: SiteLocationDirectoryResponse = {
       meta: getFreshnessMeta(),
       tableName: 'v_slims_pws_radio',
@@ -1767,7 +2040,10 @@ export function createApiApp(): express.Express {
         systems: Array.from(new Set(state.siteLocations.map((r) => r.SYSTEM).filter(Boolean))).sort(),
         statuses: Array.from(new Set(state.siteLocations.map((r) => r.STATUS).filter(Boolean))).sort(),
       },
-      records: sortedRecords,
+      records: pagedRecords,
+      pagination: returnAll
+        ? { page: 1, pageSize: total || 1, total, totalPages: 1 }
+        : { page, pageSize, total, totalPages },
       uploadHistory: state.siteUploadHistory,
     };
 
@@ -1798,18 +2074,47 @@ export function createApiApp(): express.Express {
       let updateCount = 0;
       let invalidCount = 0;
 
+      const validateRow = (row: SiteLocationInputRow): string | null => {
+        const locId = String(row?.LOCATION_ID ?? '').trim();
+        const siteCode = String(row?.SITE_CODE ?? '').trim();
+        const system = String(row?.SYSTEM ?? '').trim();
+        const missing: string[] = [];
+        if (!locId) missing.push('LOCATION_ID');
+        if (!siteCode) missing.push('SITE_CODE');
+        if (!system) missing.push('SYSTEM');
+        if (missing.length > 0) {
+          return `Missing required key field(s): ${missing.join(', ')}`;
+        }
+        const latRaw = String(row?.LATITUDE_WGS84 ?? '').trim();
+        if (latRaw !== '') {
+          const lat = Number(latRaw);
+          if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+            return `Invalid LATITUDE_WGS84 "${latRaw}" (must be -90 to 90)`;
+          }
+        }
+        const lngRaw = String(row?.LONGITUDE_WGS84 ?? '').trim();
+        if (lngRaw !== '') {
+          const lng = Number(lngRaw);
+          if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+            return `Invalid LONGITUDE_WGS84 "${lngRaw}" (must be -180 to 180)`;
+          }
+        }
+        return null;
+      };
+
       const previewRows: SiteLocationPreviewRow[] = rawRows.map((row, idx) => {
         const locId = String(row?.LOCATION_ID ?? '').trim();
         const siteCode = String(row?.SITE_CODE ?? '').trim();
         const system = String(row?.SYSTEM ?? '').trim();
+        const validationError = validateRow(row);
 
-        if (!locId || !siteCode || !system) {
+        if (validationError) {
           invalidCount++;
           return {
             rowIndex: idx + 1,
             recordKey: `${locId}|${siteCode}|${system}`,
             action: 'INVALID',
-            error: 'Required key fields missing: LOCATION_ID, SITE_CODE, and SYSTEM are mandatory.',
+            error: validationError,
             changedFields: [],
             row,
           };
@@ -1889,7 +2194,14 @@ export function createApiApp(): express.Express {
         const locId = String(row?.LOCATION_ID ?? '').trim();
         const siteCode = String(row?.SITE_CODE ?? '').trim();
         const system = String(row?.SYSTEM ?? '').trim();
-        if (!locId || !siteCode || !system) {
+        const latRaw = String(row?.LATITUDE_WGS84 ?? '').trim();
+        const lngRaw = String(row?.LONGITUDE_WGS84 ?? '').trim();
+        const latBad =
+          latRaw !== '' && (!Number.isFinite(Number(latRaw)) || Number(latRaw) < -90 || Number(latRaw) > 90);
+        const lngBad =
+          lngRaw !== '' && (!Number.isFinite(Number(lngRaw)) || Number(lngRaw) < -180 || Number(lngRaw) > 180);
+
+        if (!locId || !siteCode || !system || latBad || lngBad) {
           skippedCount++;
           continue;
         }
@@ -1903,13 +2215,13 @@ export function createApiApp(): express.Express {
           state.siteLocations[existingIdx] = normalized;
           updatedCount++;
         } else {
-          state.siteLocations.unshift(normalized);
-          // rebuild indices for subsequent duplicates in same batch
-          indexMap.clear();
-          state.siteLocations.forEach((r, i) => indexMap.set(r.recordKey, i));
+          state.siteLocations.push(normalized);
+          indexMap.set(key, state.siteLocations.length - 1);
           insertedCount++;
         }
-        affected.push(normalized);
+        if (affected.length < 200) {
+          affected.push(normalized);
+        }
       }
 
       const batch: SiteLocationUploadBatch = {
@@ -2125,12 +2437,32 @@ export function createApiApp(): express.Express {
           state.passwordHashes.delete(target.userId);
         }
       }
-      if (typeof req.body?.isEnabled === 'boolean') {
-        target.isEnabled = req.body.isEnabled;
+      const nextRole =
+        typeof req.body?.role === 'string' && state.rolePermissions[req.body.role as RbacRole]
+          ? (req.body.role as RbacRole)
+          : target.role;
+      const nextEnabled =
+        typeof req.body?.isEnabled === 'boolean' ? req.body.isEnabled : target.isEnabled;
+
+      const activeProdAdmins = state.users.filter(
+        (u) => u.role === 'ADMINISTRATOR' && u.isEnabled && !u.isTestAccount
+      );
+      if (
+        target.role === 'ADMINISTRATOR' &&
+        !target.isTestAccount &&
+        activeProdAdmins.length <= 1 &&
+        (nextRole !== 'ADMINISTRATOR' || !nextEnabled)
+      ) {
+        res.status(400).json({
+          code: 'LAST_ADMIN_PROTECTED',
+          message:
+            'ไม่สามารถเปลี่ยน Role หรือปิดการใช้งาน Administrator คนสุดท้ายได้ — หากต้องการทดสอบ Role อื่นชั่วคราว ให้ใช้เมนู Admin Mode -> Test Mode -> Switch User แทนครับ',
+        });
+        return;
       }
-      if (typeof req.body?.role === 'string' && state.rolePermissions[req.body.role as RbacRole]) {
-        target.role = req.body.role as RbacRole;
-      }
+
+      target.isEnabled = nextEnabled;
+      target.role = nextRole;
 
       let passwordUpdated = false;
       if (!target.isTestAccount && typeof req.body?.password === 'string' && req.body.password.length > 0) {
@@ -2441,6 +2773,583 @@ export function createApiApp(): express.Express {
     });
 
     res.json(buildAdminModeResponse());
+  });
+
+  // ===========================================================================
+  // POLYGON MANAGEMENT, DYNAMIC ATTRIBUTE HEADERS & SPATIAL MASTER MAPPING
+  // ===========================================================================
+  function buildPolygonDirectory(): PolygonDirectoryResponse {
+    const layerCounts: Record<string, number> = {};
+    let activePolygons = 0;
+    let inactivePolygons = 0;
+    for (const p of state.managedPolygons) {
+      layerCounts[p.layerGroup] = (layerCounts[p.layerGroup] || 0) + 1;
+      if (p.isActive) activePolygons += 1;
+      else inactivePolygons += 1;
+    }
+    return {
+      polygons: state.managedPolygons,
+      fieldHeaders: state.polygonFieldHeaders,
+      masterSiteFields: state.masterSiteFields,
+      uploadVersions: state.polygonUploadVersions,
+      summary: {
+        totalPolygons: state.managedPolygons.length,
+        activePolygons,
+        inactivePolygons,
+        layerCounts,
+      },
+    };
+  }
+
+  app.post('/api/v1/polygons/import', requirePermission('serving_cell:manage'), (req: AuthenticatedRequest, res) => {
+    const actor = req.actor!;
+
+    const body = req.body as {
+      fileName?: string;
+      format?: string;
+      textContent?: string;
+      contentBase64?: string;
+      dbfBase64?: string;
+      midTextContent?: string;
+      layerGroup?: PolygonLayerGroup;
+      bufferMeters?: number;
+    };
+
+    const fileName = (body.fileName || '').trim();
+    if (!fileName) {
+      res.status(400).json({ code: 'INVALID_FILE', message: 'กรุณาระบุชื่อไฟล์ที่อัปโหลด' });
+      return;
+    }
+
+    try {
+      const parsed = parsePolygonUpload({
+        fileName,
+        format: body.format,
+        textContent: body.textContent,
+        contentBase64: body.contentBase64,
+        dbfBase64: body.dbfBase64,
+        midTextContent: body.midTextContent,
+      });
+
+      if (parsed.items.length === 0) {
+        res.status(400).json({
+          code: 'NO_POLYGONS_FOUND',
+          message: `ไม่พบข้อมูล Polygon ในไฟล์ "${fileName}" (${parsed.format})`,
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const versionNum = state.polygonUploadVersions.length + 1;
+      const versionId = `VER-${String(versionNum).padStart(4, '0')}`;
+      const versionLabel = `v${versionNum}`;
+      const layerGroup = body.layerGroup || 'CUSTOM';
+      const bufferMeters = Number.isFinite(Number(body.bufferMeters))
+        ? Math.max(0, Number(body.bufferMeters))
+        : 0;
+
+      const createdPolygons: ManagedPolygon[] = [];
+      for (let i = 0; i < Math.min(parsed.items.length, 500); i++) {
+        const item = parsed.items[i];
+        for (const k of Object.keys(item.attributes)) {
+          if (!state.polygonFieldHeaders.includes(k)) {
+            state.polygonFieldHeaders.push(k);
+          }
+        }
+        const poly: ManagedPolygon = {
+          polygonId: `POLY-${Date.now().toString().slice(-6)}-${i + 1}`,
+          name: item.name,
+          layerGroup,
+          isActive: true,
+          bufferMeters,
+          polygon: item.polygon,
+          areaSqKm: computePolygonAreaSqKm(item.polygon),
+          attributes: item.attributes,
+          sourceType: 'GEOJSON_IMPORT',
+          sourceFormat: parsed.format,
+          uploadVersionId: versionId,
+          geoJsonFeature:
+            item.geoJsonFeature || toGeoJsonPolygonFeature(item.polygon, { NAME: item.name, ...item.attributes }),
+          updatedBy: `${actor.displayName} (${actor.role})`,
+          updatedAt: nowIso,
+        };
+        state.managedPolygons.unshift(poly);
+        createdPolygons.push(poly);
+      }
+
+      const versionEntry: PolygonUploadVersion = {
+        versionId,
+        versionLabel,
+        fileName,
+        sourceFormat: parsed.format,
+        layerGroup,
+        polygonCount: createdPolygons.length,
+        uploadedBy: `${actor.displayName} (${actor.role})`,
+        uploadedByUserId: actor.userId,
+        uploadedByRole: actor.role,
+        uploadedAt: nowIso,
+        geojsonFeatureCollection: buildGeoJsonFeatureCollection(createdPolygons),
+      };
+      state.polygonUploadVersions.unshift(versionEntry);
+
+      recordAudit({
+        actorUserId: actor.userId,
+        actorName: actor.displayName,
+        actorRole: actor.role,
+        action: 'POLYGON_IMPORT_VERSION',
+        objectType: 'polygon_upload_version',
+        objectId: versionId,
+        outcome: 'ALLOWED',
+        reason: `Imported ${createdPolygons.length} polygons from "${fileName}" (${parsed.format}) as ${versionLabel} (stored as GeoJSON).`,
+      });
+
+      res.status(201).json({
+        version: versionEntry,
+        importedCount: createdPolygons.length,
+        directory: buildPolygonDirectory(),
+      });
+    } catch (err) {
+      res.status(400).json({
+        code: 'PARSE_ERROR',
+        message: err instanceof Error ? err.message : 'ไม่สามารถแปลงไฟล์ Polygon ได้',
+      });
+    }
+  });
+
+  app.get('/api/v1/polygons/versions/:versionId/download', requirePermission('serving_cell:read'), (req, res) => {
+
+    const ver = state.polygonUploadVersions.find((v) => v.versionId === req.params.versionId);
+    if (!ver) {
+      res.status(404).json({ code: 'VERSION_NOT_FOUND', message: `Version "${req.params.versionId}" not found.` });
+      return;
+    }
+
+    const base = ver.fileName.replace(/\.[^.]+$/, '');
+    const outFile = `${base}_${ver.versionLabel}.geojson`;
+    res.setHeader('Content-Type', 'application/geo+json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(outFile)}"`);
+    res.send(JSON.stringify(ver.geojsonFeatureCollection, null, 2));
+  });
+
+  app.get('/api/v1/polygons', requirePermission('serving_cell:read'), (_req, res) => {
+    res.json(buildPolygonDirectory());
+  });
+
+  app.post('/api/v1/polygons', requirePermission('serving_cell:manage'), (req: AuthenticatedRequest, res) => {
+    const actor = req.actor!;
+
+    const body = req.body as {
+      name?: string;
+      layerGroup?: PolygonLayerGroup;
+      geometryType?: 'POLYGON' | 'LINE';
+      isActive?: boolean;
+      bufferMeters?: number;
+      polygon?: LatLngPoint[];
+      attributes?: Record<string, string>;
+      sourceType?: 'DRAWN' | 'GEOJSON_IMPORT' | 'SEED';
+    };
+
+    const name = (body.name || '').trim();
+    const polygon = Array.isArray(body.polygon) ? body.polygon : [];
+    const geometryType = body.geometryType === 'LINE' ? 'LINE' : 'POLYGON';
+    const minPts = geometryType === 'LINE' ? 2 : 3;
+    if (!name) {
+      res.status(400).json({ code: 'INVALID_INPUT', message: 'กรุณาระบุชื่อ Polygon / Line' });
+      return;
+    }
+    if (polygon.length < minPts) {
+      res.status(400).json({
+        code: 'INVALID_POLYGON',
+        message: `${geometryType === 'LINE' ? 'Line' : 'Polygon'} ต้องมีจุดพิกัดอย่างน้อย ${minPts} จุด`,
+      });
+      return;
+    }
+
+    const cleanAttrs: Record<string, string> = {};
+    if (body.attributes && typeof body.attributes === 'object') {
+      for (const [k, v] of Object.entries(body.attributes)) {
+        const key = k.trim();
+        if (!key) continue;
+        cleanAttrs[key] = String(v ?? '').trim();
+        if (!state.polygonFieldHeaders.includes(key)) {
+          state.polygonFieldHeaders.push(key);
+        }
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const newPoly: ManagedPolygon = {
+      polygonId: `POLY-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`,
+      name,
+      layerGroup: body.layerGroup || 'CUSTOM',
+      geometryType,
+      isActive: body.isActive !== undefined ? Boolean(body.isActive) : true,
+      bufferMeters: Number.isFinite(Number(body.bufferMeters)) ? Math.max(0, Number(body.bufferMeters)) : 0,
+      polygon,
+      areaSqKm: geometryType === 'LINE' ? 0 : computePolygonAreaSqKm(polygon),
+      attributes: cleanAttrs,
+      sourceType: body.sourceType || 'DRAWN',
+      sourceFormat: 'DRAWN',
+      geoJsonFeature: toGeoJsonPolygonFeature(polygon, { NAME: name, ...cleanAttrs }),
+      updatedBy: `${actor.displayName} (${actor.role})`,
+      updatedAt: nowIso,
+    };
+
+    state.managedPolygons.unshift(newPoly);
+
+    recordAudit({
+      actorUserId: actor.userId,
+      actorName: actor.displayName,
+      actorRole: actor.role,
+      action: 'POLYGON_CREATE',
+      objectType: 'managed_polygon',
+      objectId: newPoly.polygonId,
+      outcome: 'ALLOWED',
+      reason: `Created polygon "${newPoly.name}" (${newPoly.layerGroup}, ${newPoly.polygon.length} vertices, buffer=${newPoly.bufferMeters}m).`,
+    });
+
+    res.status(201).json({
+      polygon: newPoly,
+      directory: buildPolygonDirectory(),
+    });
+  });
+
+  app.patch('/api/v1/polygons/:polygonId', requirePermission('serving_cell:manage'), (req: AuthenticatedRequest, res) => {
+    const actor = req.actor!;
+
+    const poly = state.managedPolygons.find((p) => p.polygonId === req.params.polygonId);
+    if (!poly) {
+      res.status(404).json({ code: 'NOT_FOUND', message: `Polygon "${req.params.polygonId}" not found.` });
+      return;
+    }
+
+    const body = req.body as {
+      name?: string;
+      layerGroup?: PolygonLayerGroup;
+      geometryType?: 'POLYGON' | 'LINE';
+      isActive?: boolean;
+      bufferMeters?: number;
+      polygon?: LatLngPoint[];
+      attributes?: Record<string, string>;
+    };
+
+    if (typeof body.name === 'string' && body.name.trim()) poly.name = body.name.trim();
+    if (body.layerGroup) poly.layerGroup = body.layerGroup;
+    if (body.geometryType === 'LINE' || body.geometryType === 'POLYGON') {
+      poly.geometryType = body.geometryType;
+    }
+    if (typeof body.isActive === 'boolean') poly.isActive = body.isActive;
+    if (body.bufferMeters !== undefined && Number.isFinite(Number(body.bufferMeters))) {
+      poly.bufferMeters = Math.max(0, Number(body.bufferMeters));
+    }
+    if (Array.isArray(body.polygon)) {
+      const minPts = poly.geometryType === 'LINE' ? 2 : 3;
+      if (body.polygon.length < minPts) {
+        res.status(400).json({
+          code: 'INVALID_POLYGON',
+          message: `${poly.geometryType === 'LINE' ? 'Line' : 'Polygon'} ต้องมีจุดพิกัดอย่างน้อย ${minPts} จุด`,
+        });
+        return;
+      }
+      poly.polygon = body.polygon;
+      poly.areaSqKm = poly.geometryType === 'LINE' ? 0 : computePolygonAreaSqKm(body.polygon);
+    }
+    if (body.attributes && typeof body.attributes === 'object') {
+      const nextAttrs: Record<string, string> = {};
+      for (const [k, v] of Object.entries(body.attributes)) {
+        const key = k.trim();
+        if (!key) continue;
+        nextAttrs[key] = String(v ?? '').trim();
+        if (!state.polygonFieldHeaders.includes(key)) {
+          state.polygonFieldHeaders.push(key);
+        }
+      }
+      poly.attributes = nextAttrs;
+    }
+
+    poly.updatedBy = `${actor.displayName} (${actor.role})`;
+    poly.updatedAt = new Date().toISOString();
+
+    recordAudit({
+      actorUserId: actor.userId,
+      actorName: actor.displayName,
+      actorRole: actor.role,
+      action: 'POLYGON_UPDATE',
+      objectType: 'managed_polygon',
+      objectId: poly.polygonId,
+      outcome: 'ALLOWED',
+      reason: `Updated polygon "${poly.name}" (active=${poly.isActive}, buffer=${poly.bufferMeters}m, vertices=${poly.polygon.length}).`,
+    });
+
+    res.json({
+      polygon: poly,
+      directory: buildPolygonDirectory(),
+    });
+  });
+
+  app.post('/api/v1/polygons/clear', requirePermission('serving_cell:manage'), (req: AuthenticatedRequest, res) => {
+    const actor = req.actor!;
+    const layerGroup = (req.body as { layerGroup?: PolygonLayerGroup | 'ALL' })?.layerGroup || 'ALL';
+    const beforeCount = state.managedPolygons.length;
+    if (layerGroup === 'ALL') {
+      state.managedPolygons = [];
+      state.polygonUploadVersions = [];
+    } else {
+      state.managedPolygons = state.managedPolygons.filter((p) => p.layerGroup !== layerGroup);
+    }
+    const removedCount = beforeCount - state.managedPolygons.length;
+    recordAudit({
+      actorUserId: actor.userId,
+      actorName: actor.displayName,
+      actorRole: actor.role,
+      action: 'POLYGON_CLEAR',
+      objectType: 'managed_polygon',
+      objectId: layerGroup,
+      outcome: 'ALLOWED',
+      reason: `Cleared ${removedCount} polygons from ${layerGroup}.`,
+    });
+    res.json(buildPolygonDirectory());
+  });
+
+  app.delete('/api/v1/polygons/:polygonId', requirePermission('serving_cell:manage'), (req: AuthenticatedRequest, res) => {
+    const actor = req.actor!;
+
+    const idx = state.managedPolygons.findIndex((p) => p.polygonId === req.params.polygonId);
+    if (idx < 0) {
+      res.status(404).json({ code: 'NOT_FOUND', message: `Polygon "${req.params.polygonId}" not found.` });
+      return;
+    }
+    const [removed] = state.managedPolygons.splice(idx, 1);
+
+    recordAudit({
+      actorUserId: actor.userId,
+      actorName: actor.displayName,
+      actorRole: actor.role,
+      action: 'POLYGON_DELETE',
+      objectType: 'managed_polygon',
+      objectId: removed.polygonId,
+      outcome: 'ALLOWED',
+      reason: `Deleted polygon "${removed.name}".`,
+    });
+
+    res.json(buildPolygonDirectory());
+  });
+
+  app.post('/api/v1/polygons/fields', requirePermission('serving_cell:manage'), (req: AuthenticatedRequest, res) => {
+    const actor = req.actor!;
+
+    const fieldName = typeof req.body?.fieldName === 'string' ? req.body.fieldName.trim().toUpperCase().replace(/\s+/g, '_') : '';
+    const scope = (req.body?.scope as 'POLYGON' | 'MASTER' | 'BOTH') || 'BOTH';
+    if (!fieldName) {
+      res.status(400).json({ code: 'INVALID_FIELD', message: 'กรุณาระบุชื่อ Field Header' });
+      return;
+    }
+
+    if ((scope === 'POLYGON' || scope === 'BOTH') && !state.polygonFieldHeaders.includes(fieldName)) {
+      state.polygonFieldHeaders.push(fieldName);
+    }
+    if ((scope === 'MASTER' || scope === 'BOTH') && !state.masterSiteFields.includes(fieldName)) {
+      state.masterSiteFields.push(fieldName);
+    }
+
+    recordAudit({
+      actorUserId: actor.userId,
+      actorName: actor.displayName,
+      actorRole: actor.role,
+      action: 'POLYGON_FIELD_REGISTER',
+      objectType: 'polygon_schema',
+      objectId: fieldName,
+      outcome: 'ALLOWED',
+      reason: `Added field "${fieldName}" to ${scope}.`,
+    });
+
+    res.json(buildPolygonDirectory());
+  });
+
+  app.post('/api/v1/polygons/spatial-map', requirePermission('serving_cell:read'), (req, res) => {
+
+    const body = req.body as {
+      polygonIds?: string[];
+      targetScope?: 'SITES' | 'CELLS' | 'BOTH';
+      bufferOverrideMeters?: number;
+      fieldMappings?: PolygonFieldMappingRule[];
+      includeInactive?: boolean;
+      limit?: number;
+    };
+
+    const selectedPolygons = state.managedPolygons.filter((p) => {
+      if (!body.includeInactive && !p.isActive) return false;
+      if (Array.isArray(body.polygonIds) && body.polygonIds.length > 0) {
+        return body.polygonIds.includes(p.polygonId);
+      }
+      return true;
+    });
+
+    const matches = runPolygonSpatialMapping({
+      polygons: selectedPolygons,
+      sites: state.siteLocations,
+      cells: CELLS,
+      targetScope: body.targetScope || 'BOTH',
+      bufferOverrideMeters: body.bufferOverrideMeters,
+      fieldMappings: Array.isArray(body.fieldMappings) ? body.fieldMappings : [],
+      limit: body.limit || 2000,
+    });
+
+    const siteMatches = matches.filter((m) => m.targetType === 'SITE').length;
+    const cellMatches = matches.filter((m) => m.targetType === 'CELL').length;
+
+    res.json({
+      matchedPolygons: selectedPolygons.length,
+      siteMatches,
+      cellMatches,
+      totalMatches: matches.length,
+      matches,
+    });
+  });
+
+  app.post('/api/v1/polygons/apply-to-master', requirePermission('site_location:manage'), (req: AuthenticatedRequest, res) => {
+    const actor = req.actor!;
+
+    const body = req.body as {
+      polygonIds?: string[];
+      bufferOverrideMeters?: number;
+      fieldMappings?: PolygonFieldMappingRule[];
+    };
+
+    const fieldMappings = Array.isArray(body.fieldMappings) ? body.fieldMappings : [];
+    if (fieldMappings.length === 0) {
+      res.status(400).json({
+        code: 'NO_FIELD_MAPPING',
+        message: 'กรุณากำหนดอย่างน้อย 1 กฎการจับคู่ฟิลด์ (Polygon Field → Master Table Field)',
+      });
+      return;
+    }
+
+    const selectedPolygons = state.managedPolygons.filter((p) => {
+      if (!p.isActive) return false;
+      if (Array.isArray(body.polygonIds) && body.polygonIds.length > 0) {
+        return body.polygonIds.includes(p.polygonId);
+      }
+      return true;
+    });
+
+    const matches = runPolygonSpatialMapping({
+      polygons: selectedPolygons,
+      sites: state.siteLocations,
+      cells: CELLS,
+      targetScope: 'SITES',
+      bufferOverrideMeters: body.bufferOverrideMeters,
+      fieldMappings,
+      limit: state.siteLocations.length + 100,
+    });
+
+    // Register any new custom master fields
+    for (const rule of fieldMappings) {
+      const target = rule.targetField.trim();
+      if (target && !state.masterSiteFields.includes(target)) {
+        state.masterSiteFields.push(target);
+      }
+    }
+
+    const siteMap = new Map<string, SiteLocationRecord>();
+    for (const site of state.siteLocations) {
+      siteMap.set(buildSiteLocationKey(site), site);
+    }
+
+    const nowIso = new Date().toISOString();
+    let updatedSitesCount = 0;
+    let updatedFieldCount = 0;
+
+    for (const match of matches) {
+      if (match.proposedUpdates.length === 0) continue;
+      const site = siteMap.get(match.recordKey);
+      if (!site) continue;
+
+      let changed = false;
+      for (const upd of match.proposedUpdates) {
+        const tf = upd.targetField;
+        if (tf in site && tf !== 'customFields') {
+          const rec = site as unknown as Record<string, unknown>;
+          if (typeof rec[tf] === 'string' && rec[tf] !== upd.newValue) {
+            rec[tf] = upd.newValue;
+            changed = true;
+            updatedFieldCount += 1;
+          }
+        } else {
+          if (!site.customFields) site.customFields = {};
+          if (site.customFields[tf] !== upd.newValue) {
+            site.customFields[tf] = upd.newValue;
+            changed = true;
+            updatedFieldCount += 1;
+          }
+        }
+      }
+
+      if (changed) {
+        site.updatedBy = `${actor.displayName} (${actor.role})`;
+        site.updatedByUserId = actor.userId;
+        site.updatedByRole = actor.role;
+        site.updatedAt = nowIso;
+        site.lastAction = 'UPDATE';
+        updatedSitesCount += 1;
+      }
+    }
+
+    recordAudit({
+      actorUserId: actor.userId,
+      actorName: actor.displayName,
+      actorRole: actor.role,
+      action: 'POLYGON_APPLY_TO_MASTER',
+      objectType: 'v_slims_pws_radio',
+      objectId: `sites:${updatedSitesCount}`,
+      outcome: 'ALLOWED',
+      reason: `Spatial master update applied ${updatedFieldCount} field changes across ${updatedSitesCount} site records.`,
+    });
+
+    res.json({
+      updatedSitesCount,
+      updatedFieldCount,
+      totalMatchedSites: matches.length,
+      masterSiteFields: state.masterSiteFields,
+      updatedBy: `${actor.displayName} (${actor.role})`,
+      updatedAt: nowIso,
+    });
+  });
+
+  // Ensure unknown /api/* routes return JSON 404 instead of falling through to Vite SPA HTML
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      code: 'API_NOT_FOUND',
+      message: `API endpoint "${req.method} ${req.originalUrl}" not found.`,
+    });
+  });
+
+  // Global JSON Error Handler (ensures 413 Payload Too Large, malformed JSON, etc. always return structured cause)
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const e = err as { type?: string; status?: number; statusCode?: number; message?: string };
+    const status = e?.status || e?.statusCode || 500;
+    if (e?.type === 'entity.too.large' || status === 413) {
+      res.status(413).json({
+        code: 'PAYLOAD_TOO_LARGE',
+        message: 'ขนาดข้อมูลที่ส่งขึ้นมามีขนาดใหญ่เกินขีดจำกัดของเซิร์ฟเวอร์ (เกิน 150 MB) กรุณาแบ่งไฟล์เป็นชุดย่อย',
+      });
+      return;
+    }
+    if (e instanceof SyntaxError && status === 400) {
+      res.status(400).json({
+        code: 'INVALID_JSON',
+        message: `รูปแบบข้อมูล JSON ไม่ถูกต้อง: ${e.message}`,
+      });
+      return;
+    }
+    res.status(status).json({
+      code: 'SERVER_ERROR',
+      message: e?.message || 'เกิดข้อผิดพลาดภายในเซิร์ฟเวอร์',
+    });
   });
 
   return app;

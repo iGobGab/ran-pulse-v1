@@ -17,6 +17,7 @@ import {
   FileSpreadsheet,
   FileUp,
   History,
+  MapPin,
   Plus,
   RefreshCw,
   Search,
@@ -39,6 +40,7 @@ import {
   readSpreadsheetFileToGrid,
 } from '../utils/spreadsheetParser';
 import { AccessDeniedPanel } from './AccessDeniedPanel';
+import { SiteLocationVerifyMapModal } from './SiteLocationVerifyMapModal';
 
 interface SiteLocationViewProps {
   actor: IdentityOption;
@@ -175,8 +177,11 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
     useState<SiteLocationUploadBatch['sourceType']>('TEMPLATE_UPLOAD');
   const [parsedRows, setParsedRows] = useState<SiteLocationInputRow[]>([]);
   const [preview, setPreview] = useState<SiteLocationPreviewResponse | null>(null);
+  const [previewFilter, setPreviewFilter] = useState<'ALL' | 'INVALID' | 'INSERT' | 'UPDATE'>('ALL');
   const [previewing, setPreviewing] = useState(false);
   const [committing, setCommitting] = useState(false);
+  const [tablePage, setTablePage] = useState(1);
+  const TABLE_PAGE_SIZE = 50;
 
   const canManage =
     actor.permissions.length === 0 || actor.permissions.includes('site_location:manage');
@@ -201,7 +206,20 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
   const [savingForm, setSavingForm] = useState(false);
   const [detailRecord, setDetailRecord] = useState<SiteLocationRecord | null>(null);
 
+  // Post-Update Map Verification Modal
+  const [showVerifyModal, setShowVerifyModal] = useState(false);
+  const [verifyInitialRecord, setVerifyInitialRecord] = useState<SiteLocationRecord | null>(null);
+  const [verifyUpsertSummary, setVerifyUpsertSummary] = useState<{
+    batchId: string;
+    insertedCount: number;
+    updatedCount: number;
+    uploadedBy: string;
+  } | null>(null);
+
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const [verifyRecords, setVerifyRecords] = useState<SiteLocationRecord[]>([]);
+  const [loadingVerifyMap, setLoadingVerifyMap] = useState(false);
 
   const loadLocations = useCallback(async () => {
     setLoading(true);
@@ -213,6 +231,8 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
         system,
         status,
         search,
+        page: tablePage,
+        pageSize: TABLE_PAGE_SIZE,
       });
       setData(res);
     } catch (err) {
@@ -220,11 +240,40 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
     } finally {
       setLoading(false);
     }
-  }, [actor.userId, region, province, system, status, search]);
+  }, [actor.userId, region, province, system, status, search, tablePage]);
+
+  useEffect(() => {
+    setTablePage(1);
+  }, [region, province, system, status, search]);
 
   useEffect(() => {
     loadLocations();
   }, [loadLocations]);
+
+  const openVerifyMapModal = async (
+    initialRec: SiteLocationRecord | null,
+    summary: typeof verifyUpsertSummary = null
+  ) => {
+    setVerifyUpsertSummary(summary);
+    setVerifyInitialRecord(initialRec);
+    setLoadingVerifyMap(true);
+    setShowVerifyModal(true);
+    try {
+      const allRes = await ranApi.getSiteLocations(actor.userId, {
+        region,
+        province,
+        system,
+        status,
+        search,
+        all: true,
+      });
+      setVerifyRecords(allRes.records);
+    } catch {
+      setVerifyRecords(data?.records ?? []);
+    } finally {
+      setLoadingVerifyMap(false);
+    }
+  };
 
   const runPreview = async (
     rows: SiteLocationInputRow[],
@@ -246,6 +295,7 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
       setUploadFileName(fileName);
       setUploadSourceType(sourceType);
       setPreview(res);
+      setPreviewFilter(res.invalidCount > 0 ? 'INVALID' : 'ALL');
     } catch (err) {
       setBanner({
         type: 'error',
@@ -350,6 +400,13 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
         message: `Upsert สำเร็จ (${res.batch.batchId}): Insert ${res.insertedCount} รายการ, Update ${res.updatedCount} รายการ — บันทึกผู้แก้ไขโดย ${res.batch.uploadedBy} เวลา ${formatIctDateTime(res.batch.uploadedAt)}`,
       });
       await loadLocations();
+      // Open Map Verification UI automatically after Upsert
+      await openVerifyMapModal(res.recordsAffected[0] ?? null, {
+        batchId: res.batch.batchId,
+        insertedCount: res.insertedCount,
+        updatedCount: res.updatedCount,
+        uploadedBy: res.batch.uploadedBy,
+      });
     } catch (err) {
       setBanner({
         type: 'error',
@@ -360,6 +417,34 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
     }
   };
 
+  const handleDownloadValidationReport = (errorsOnly: boolean) => {
+    if (!preview) return;
+    const targetRows = errorsOnly
+      ? preview.rows.filter((r) => r.action === 'INVALID')
+      : preview.rows;
+    const headers = [
+      'ROW_NO',
+      'VALIDATION_STATUS',
+      'ACTION',
+      'ERROR_CAUSE',
+      'CHANGED_FIELDS',
+      ...SLIMS_COLUMNS,
+    ];
+    const rows = targetRows.map((r) => [
+      String(r.rowIndex),
+      r.action === 'INVALID' ? 'ERROR' : 'PASS',
+      r.action,
+      r.error || '',
+      r.changedFields.join('; '),
+      ...SLIMS_COLUMNS.map((col) =>
+        String((r.row as unknown as Record<string, unknown>)[col] ?? '')
+      ),
+    ]);
+    const baseName = uploadFileName.replace(/\.[^.]+$/, '');
+    const suffix = errorsOnly ? 'error_rows' : 'validation_report';
+    downloadCsv(`${baseName}_${suffix}.csv`, headers, rows);
+  };
+
   const handleDownloadTemplate = () => {
     const sampleSource = (data?.records ?? []).slice(0, 4);
     const rows = sampleSource.map((rec) =>
@@ -368,10 +453,18 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
     downloadCsv('v_slims_pws_radio_template.csv', [...SLIMS_COLUMNS], rows);
   };
 
-  const handleExportAll = () => {
+  const handleExportAll = async () => {
     if (!data) return;
+    const allRes = await ranApi.getSiteLocations(actor.userId, {
+      region,
+      province,
+      system,
+      status,
+      search,
+      all: true,
+    });
     const headers = [...SLIMS_COLUMNS, 'LAST_ACTION', 'UPDATED_BY', 'UPDATED_AT_ICT'];
-    const rows = data.records.map((rec) => [
+    const rows = allRes.records.map((rec) => [
       ...SLIMS_COLUMNS.map((col) => String(rec[col] ?? '')),
       rec.lastAction,
       rec.updatedBy,
@@ -412,6 +505,12 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
         message: `${res.insertedCount > 0 ? 'เพิ่มข้อมูลใหม่ (INSERT)' : 'อัปเดตข้อมูล (UPDATE)'} Site ${formValues.SITE_CODE} (${formValues.SYSTEM}) สำเร็จ โดย ${res.batch.uploadedBy} เวลา ${formatIctDateTime(res.batch.uploadedAt)}`,
       });
       await loadLocations();
+      await openVerifyMapModal(res.recordsAffected[0] ?? null, {
+        batchId: res.batch.batchId,
+        insertedCount: res.insertedCount,
+        updatedCount: res.updatedCount,
+        uploadedBy: res.batch.uploadedBy,
+      });
     } catch (err) {
       setBanner({
         type: 'error',
@@ -476,6 +575,17 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={loadingVerifyMap}
+            onClick={() => openVerifyMapModal(data.records[0] ?? null, null)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#B2D235] bg-[#11271F] border border-[#B2D235]/50 hover:bg-[#193A2E] rounded-md cursor-pointer whitespace-nowrap disabled:opacity-50"
+          >
+            <MapPin className="w-3.5 h-3.5" />
+            {loadingVerifyMap
+              ? 'Loading Map...'
+              : `Verify on Map (${(data.pagination?.total ?? data.summary.totalRecords).toLocaleString()})`}
+          </button>
           <button
             type="button"
             onClick={handleDownloadTemplate}
@@ -736,12 +846,34 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
                   </span>
                   {preview.invalidCount > 0 && (
                     <span className="px-2 py-0.5 rounded bg-[#271222] text-rose-300 border border-rose-500/40">
-                      INVALID: {preview.invalidCount}
+                      ERROR: {preview.invalidCount}
                     </span>
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadValidationReport(false)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border cursor-pointer ${
+                      preview.invalidCount > 0
+                        ? 'bg-[#221E12] text-amber-200 border-amber-400/50 hover:bg-amber-400/20'
+                        : 'bg-[#10203B] text-sky-300 border-sky-400/40 hover:border-sky-300'
+                    }`}
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Download Validation Report ({preview.totalRows})
+                  </button>
+                  {preview.invalidCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadValidationReport(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-[#271222] text-rose-200 border border-rose-500/50 hover:bg-rose-950/60 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download Error Rows ({preview.invalidCount})
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -766,23 +898,56 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
                 </div>
               </div>
 
-              <div className="overflow-x-auto max-h-60">
+              {/* Filter Bar for Preview Rows */}
+              <div className="px-4 py-2 bg-[#071122] border-b border-[#182C50] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="inline-flex items-center gap-1">
+                  {(
+                    [
+                      { key: 'ALL', label: `All (${preview.totalRows})` },
+                      { key: 'INVALID', label: `Error (${preview.invalidCount})` },
+                      { key: 'INSERT', label: `Pass · Insert (${preview.insertCount})` },
+                      { key: 'UPDATE', label: `Pass · Update (${preview.updateCount})` },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.key}
+                      type="button"
+                      onClick={() => setPreviewFilter(f.key)}
+                      className={`px-2.5 py-1 rounded font-mono cursor-pointer ${
+                        previewFilter === f.key
+                          ? 'bg-[#16315B] text-[#B2D235] font-bold'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="font-mono text-slate-400">
+                  Showing up to 100 rows in preview · Use Download Validation Report for full CSV
+                </span>
+              </div>
+
+              <div className="overflow-x-auto max-h-64">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-[#0B172C] text-slate-400 border-b border-[#182C50]">
+                  <thead className="bg-[#0B172C] text-slate-400 border-b border-[#182C50] sticky top-0">
                     <tr>
-                      <th className="py-2 px-3">#</th>
-                      <th className="py-2 px-3">Action</th>
+                      <th className="py-2 px-3">Row #</th>
+                      <th className="py-2 px-3">Validation / Action</th>
                       <th className="py-2 px-3">Composite Key (LOC_ID | SITE | SYS)</th>
                       <th className="py-2 px-3">Site Name (TH)</th>
                       <th className="py-2 px-3">Province</th>
-                      <th className="py-2 px-3">Changes / Diagnostic</th>
+                      <th className="py-2 px-3">Cause / Changed Fields</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#152847]">
-                    {preview.rows.map((r) => (
+                    {preview.rows
+                      .filter((r) => previewFilter === 'ALL' || r.action === previewFilter)
+                      .slice(0, 100)
+                      .map((r) => (
                       <tr key={r.rowIndex}>
                         <td className="py-2 px-3 font-mono text-slate-400">{r.rowIndex}</td>
-                        <td className="py-2 px-3 font-mono font-semibold">
+                        <td className="py-2 px-3 font-mono font-semibold whitespace-nowrap">
                           <span
                             className={
                               r.action === 'INSERT'
@@ -792,7 +957,7 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
                                   : 'text-rose-400'
                             }
                           >
-                            {r.action}
+                            {r.action === 'INVALID' ? 'ERROR (INVALID)' : `PASS (${r.action})`}
                           </span>
                         </td>
                         <td className="py-2 px-3 font-mono text-white">{r.recordKey}</td>
@@ -800,7 +965,11 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
                           {r.row.SITE_NAME_TH || r.row.LOCATION_NAME_TH || '—'}
                         </td>
                         <td className="py-2 px-3 text-slate-300">{r.row.PROVINCE || '—'}</td>
-                        <td className="py-2 px-3 text-slate-300 font-mono text-[11px]">
+                        <td
+                          className={`py-2 px-3 font-mono text-[11px] ${
+                            r.error ? 'text-rose-300' : 'text-slate-300'
+                          }`}
+                        >
                           {r.error
                             ? r.error
                             : r.action === 'INSERT'
@@ -897,7 +1066,7 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#10203B] border border-[#223C68] hover:border-[#B2D235] rounded cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            Export CSV ({data.records.length})
+            Export CSV ({(data.pagination?.total ?? data.records.length).toLocaleString()})
           </button>
         </div>
 
@@ -970,6 +1139,14 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
                     <div className="inline-flex items-center gap-1">
                       <button
                         type="button"
+                        title="Verify on Map & Zoom"
+                        onClick={() => openVerifyMapModal(rec, null)}
+                        className="p-1.5 text-[#B2D235] hover:text-white bg-[#11271F] rounded cursor-pointer"
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
                         title="View all 28 columns"
                         onClick={() => setDetailRecord(rec)}
                         className="p-1.5 text-slate-300 hover:text-white bg-[#10203B] rounded cursor-pointer"
@@ -1006,6 +1183,45 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
             </tbody>
           </table>
         </div>
+
+        {/* Server-Side Table Pagination */}
+        {(data.pagination?.totalPages ?? 1) > 1 && (
+          <div className="px-4 py-3 border-t border-[#182C50] bg-[#081327] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+            <span className="font-mono">
+              Showing {((tablePage - 1) * TABLE_PAGE_SIZE + 1).toLocaleString()}–
+              {Math.min(
+                tablePage * TABLE_PAGE_SIZE,
+                data.pagination?.total ?? data.records.length
+              ).toLocaleString()}{' '}
+              of {(data.pagination?.total ?? data.records.length).toLocaleString()} records
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={tablePage <= 1}
+                onClick={() => setTablePage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1 rounded bg-[#10203B] border border-[#223C68] disabled:opacity-40 cursor-pointer"
+              >
+                Prev
+              </button>
+              <span className="font-mono">
+                Page {tablePage} / {data.pagination?.totalPages ?? 1}
+              </span>
+              <button
+                type="button"
+                disabled={tablePage >= (data.pagination?.totalPages ?? 1)}
+                onClick={() =>
+                  setTablePage((p) =>
+                    Math.min(data.pagination?.totalPages ?? 1, p + 1)
+                  )
+                }
+                className="px-3 py-1 rounded bg-[#10203B] border border-[#223C68] disabled:opacity-40 cursor-pointer"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Upload & Upsert Batch History */}
@@ -1050,6 +1266,45 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
             </tbody>
           </table>
         </div>
+
+        {/* Server-Side Table Pagination */}
+        {(data.pagination?.totalPages ?? 1) > 1 && (
+          <div className="px-4 py-3 border-t border-[#182C50] bg-[#081327] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+            <span className="font-mono">
+              Showing {((tablePage - 1) * TABLE_PAGE_SIZE + 1).toLocaleString()}–
+              {Math.min(
+                tablePage * TABLE_PAGE_SIZE,
+                data.pagination?.total ?? data.records.length
+              ).toLocaleString()}{' '}
+              of {(data.pagination?.total ?? data.records.length).toLocaleString()} records
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={tablePage <= 1}
+                onClick={() => setTablePage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1 rounded bg-[#10203B] border border-[#223C68] disabled:opacity-40 cursor-pointer"
+              >
+                Prev
+              </button>
+              <span className="font-mono">
+                Page {tablePage} / {data.pagination?.totalPages ?? 1}
+              </span>
+              <button
+                type="button"
+                disabled={tablePage >= (data.pagination?.totalPages ?? 1)}
+                onClick={() =>
+                  setTablePage((p) =>
+                    Math.min(data.pagination?.totalPages ?? 1, p + 1)
+                  )
+                }
+                className="px-3 py-1 rounded bg-[#10203B] border border-[#223C68] disabled:opacity-40 cursor-pointer"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Full 28-Column Detail Modal */}
@@ -1158,6 +1413,16 @@ export function SiteLocationView({ actor }: SiteLocationViewProps) {
             </div>
           </form>
         </div>
+      )}
+      {/* Post-Update Interactive Map Verification Modal */}
+      {showVerifyModal && (
+        <SiteLocationVerifyMapModal
+          records={verifyRecords.length > 0 ? verifyRecords : data.records}
+          initialRecord={verifyInitialRecord}
+          upsertSummary={verifyUpsertSummary}
+          onClose={() => setShowVerifyModal(false)}
+          onEditRecord={(rec) => openEditModal(rec)}
+        />
       )}
     </div>
   );

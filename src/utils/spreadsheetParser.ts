@@ -206,7 +206,12 @@ export async function readSpreadsheetFileToGrid(file: File): Promise<string[][]>
   if (lower.endsWith('.xls')) {
     throw new Error('ไฟล์ .xls (Excel รุ่นเก่า) กรุณาบันทึกเป็น .xlsx หรือ .csv ก่อนอัปโหลด');
   }
-  const text = await file.text();
+  const buf = await file.arrayBuffer();
+  const utf8Text = new TextDecoder('utf-8', { fatal: false }).decode(buf);
+  // If replacement char (\uFFFD) appears, fallback to Windows-874 (Thai Excel ANSI CSV)
+  const text = utf8Text.includes('\uFFFD')
+    ? new TextDecoder('windows-874', { fatal: false }).decode(buf)
+    : utf8Text;
   return parseDelimitedGrid(text);
 }
 

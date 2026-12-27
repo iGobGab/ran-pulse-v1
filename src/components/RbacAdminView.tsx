@@ -42,6 +42,13 @@ const MANDATORY_ADMIN_PERMS: PermissionCode[] = [
 
 type MgmtTab = 'users' | 'roles' | 'audit';
 
+function getTeamGroup(user: AppUser): string {
+  if (user.isTestAccount && user.department.startsWith('Sandbox QA')) {
+    return 'Sandbox QA (Test Accounts)';
+  }
+  return user.department || 'Unassigned';
+}
+
 export function RbacAdminView({ actor, onUsersChanged }: RbacAdminViewProps) {
   const [activeTab, setActiveTab] = useState<MgmtTab>('users');
   const [data, setData] = useState<RbacAdminResponse | null>(null);
@@ -49,7 +56,8 @@ export function RbacAdminView({ actor, onUsersChanged }: RbacAdminViewProps) {
   const [accessError, setAccessError] = useState<ApiError | null>(null);
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  // User filters
+  // User filters & Team tabs
+  const [selectedTeam, setSelectedTeam] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<RbacRole | 'ALL'>('ALL');
   const [accountTypeFilter, setAccountTypeFilter] = useState<'ALL' | 'PROD' | 'TEST'>('ALL');
@@ -303,7 +311,24 @@ export function RbacAdminView({ actor, onUsersChanged }: RbacAdminViewProps) {
 
   if (!data) return null;
 
+  // Build Team tabs dynamically from user departments
+  const teamCounts = new Map<string, number>();
+  for (const u of data.users) {
+    const team = getTeamGroup(u);
+    teamCounts.set(team, (teamCounts.get(team) ?? 0) + 1);
+  }
+  const teamTabs = Array.from(teamCounts.entries()).sort((a, b) => {
+    if (a[0] === 'Sandbox QA (Test Accounts)') return 1;
+    if (b[0] === 'Sandbox QA (Test Accounts)') return -1;
+    return a[0].localeCompare(b[0]);
+  });
+
+  const allTeamNames = Array.from(
+    new Set(data.users.map((u) => u.department).filter(Boolean))
+  ).sort();
+
   const filteredUsers = data.users.filter((u) => {
+    if (selectedTeam !== 'ALL' && getTeamGroup(u) !== selectedTeam) return false;
     if (roleFilter !== 'ALL' && u.role !== roleFilter) return false;
     if (accountTypeFilter === 'PROD' && u.isTestAccount) return false;
     if (accountTypeFilter === 'TEST' && !u.isTestAccount) return false;
@@ -488,15 +513,22 @@ export function RbacAdminView({ actor, onUsersChanged }: RbacAdminViewProps) {
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-200 mb-1">
-                    Department*
+                    Team / Department*
                   </label>
                   <input
                     required
+                    list="ran-team-options"
                     type="text"
                     value={department}
                     onChange={(e) => setDepartment(e.target.value)}
+                    placeholder="เลือก Team หรือพิมพ์ชื่อใหม่"
                     className="w-full h-9 px-3 text-xs bg-[#071122] text-slate-100 placeholder:text-slate-500 border border-[#254270] rounded-md focus:outline-none focus:ring-2 focus:ring-[#B2D235]"
                   />
+                  <datalist id="ran-team-options">
+                    {allTeamNames.map((t) => (
+                      <option key={t} value={t} />
+                    ))}
+                  </datalist>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-200 mb-1">
@@ -522,6 +554,35 @@ export function RbacAdminView({ actor, onUsersChanged }: RbacAdminViewProps) {
               </div>
             </form>
           )}
+
+          {/* Team Tabs Bar */}
+          <div className="bg-[#0B172C] border border-[#1C3254] rounded-lg p-2.5 flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedTeam('ALL')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                selectedTeam === 'ALL'
+                  ? 'bg-[#B2D235] text-[#061326]'
+                  : 'bg-[#081327] text-slate-300 border border-[#1C3254] hover:text-white'
+              }`}
+            >
+              All Teams ({data.users.length})
+            </button>
+            {teamTabs.map(([teamName, count]) => (
+              <button
+                key={teamName}
+                type="button"
+                onClick={() => setSelectedTeam(teamName)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  selectedTeam === teamName
+                    ? 'bg-[#B2D235] text-[#061326] font-bold'
+                    : 'bg-[#081327] text-slate-300 border border-[#1C3254] hover:border-[#B2D235]/50 hover:text-white'
+                }`}
+              >
+                {teamName} ({count})
+              </button>
+            ))}
+          </div>
 
           {/* User Directory Card */}
           <div className="bg-[#0B172C] border border-[#1C3254] rounded-lg overflow-hidden">

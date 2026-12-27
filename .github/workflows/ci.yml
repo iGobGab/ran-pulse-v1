@@ -28,3 +28,6 @@ jobs:
 
       - name: Vite production build
         run: npm run build
+
+      - name: Production API smoke tests
+        run: npm test

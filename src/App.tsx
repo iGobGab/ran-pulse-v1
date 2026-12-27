@@ -3,13 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   Bot,
   Database,
   FileCode2,
   FlaskConical,
+  Layers,
   LogOut,
   MapPin,
   Menu,
@@ -24,22 +25,47 @@ import {
 } from 'lucide-react';
 import type { AdminModeStateResponse, AppMode, AuthLoginResponse } from '../shared/types';
 import { getAuthToken, ranApi, setAuthToken, type IdentityOption } from './api/client';
-import { AdminModeView } from './components/AdminModeView';
 import { Ais5gLogo } from './components/Ais5gLogo';
-import { AreaCellRcaView } from './components/AreaCellRcaView';
-import { DataOpsView } from './components/DataOpsView';
-import { ExecutiveOverview } from './components/ExecutiveOverview';
 import { LoginView } from './components/LoginView';
-import { RbacAdminView } from './components/RbacAdminView';
-import { ServingCellManagementView } from './components/ServingCellManagementView';
-import { SiteLocationView } from './components/SiteLocationView';
-import { SpecsBlueprintView } from './components/SpecsBlueprintView';
+
+const ExecutiveOverview = lazy(() =>
+  import('./components/ExecutiveOverview').then((m) => ({ default: m.ExecutiveOverview }))
+);
+const AreaCellRcaView = lazy(() =>
+  import('./components/AreaCellRcaView').then((m) => ({ default: m.AreaCellRcaView }))
+);
+const ServingCellManagementView = lazy(() =>
+  import('./components/ServingCellManagementView').then((m) => ({
+    default: m.ServingCellManagementView,
+  }))
+);
+const SiteLocationView = lazy(() =>
+  import('./components/SiteLocationView').then((m) => ({ default: m.SiteLocationView }))
+);
+const PolygonManagementView = lazy(() =>
+  import('./components/PolygonManagementView').then((m) => ({
+    default: m.PolygonManagementView,
+  }))
+);
+const DataOpsView = lazy(() =>
+  import('./components/DataOpsView').then((m) => ({ default: m.DataOpsView }))
+);
+const RbacAdminView = lazy(() =>
+  import('./components/RbacAdminView').then((m) => ({ default: m.RbacAdminView }))
+);
+const AdminModeView = lazy(() =>
+  import('./components/AdminModeView').then((m) => ({ default: m.AdminModeView }))
+);
+const SpecsBlueprintView = lazy(() =>
+  import('./components/SpecsBlueprintView').then((m) => ({ default: m.SpecsBlueprintView }))
+);
 
 type ScreenKey =
   | 'overview'
   | 'rca'
   | 'serving-cells'
   | 'site-locations'
+  | 'polygon-management'
   | 'dataops'
   | 'user-management'
   | 'admin-mode'
@@ -64,6 +90,12 @@ const NAV_ITEMS: Array<{
     label: 'Site Location (SLIMS)',
     section: 'Operations',
     icon: RadioTower,
+  },
+  {
+    key: 'polygon-management',
+    label: 'Polygon Management',
+    section: 'Operations',
+    icon: Layers,
   },
   { key: 'dataops', label: 'Data Ops & Mapping', section: 'Operations', icon: Database },
   {
@@ -510,36 +542,48 @@ export default function App() {
 
         {/* Main Workspace Viewport */}
         <main className="flex-1 p-4 lg:p-7 max-w-[1440px] w-full mx-auto">
-          {screen === 'overview' && (
-            <ExecutiveOverview
-              actor={effectiveActor}
-              onSelectArea={handleDrillDownToArea}
-              onOpenServingCellManager={handleOpenServingCellManager}
-            />
-          )}
-          {screen === 'rca' && (
-            <AreaCellRcaView
-              actor={effectiveActor}
-              initialAreaId={selectedAreaId}
-              initialCellId={selectedCellId}
-            />
-          )}
-          {screen === 'serving-cells' && (
-            <ServingCellManagementView actor={effectiveActor} initialZoneId={selectedZoneId} />
-          )}
-          {screen === 'site-locations' && <SiteLocationView actor={effectiveActor} />}
-          {screen === 'dataops' && <DataOpsView actor={effectiveActor} />}
-          {screen === 'user-management' && (
-            <RbacAdminView actor={effectiveActor} onUsersChanged={loadIdentities} />
-          )}
-          {screen === 'admin-mode' && (
-            <AdminModeView
-              realActor={realActor}
-              effectiveActor={effectiveActor}
-              onModeStateChanged={handleModeStateChanged}
-            />
-          )}
-          {screen === 'specs' && <SpecsBlueprintView />}
+          <Suspense
+            fallback={
+              <div className="h-64 bg-[#0B172C] border border-[#1C3254] rounded-lg animate-pulse" />
+            }
+          >
+            {screen === 'overview' && (
+              <ExecutiveOverview
+                actor={effectiveActor}
+                onSelectArea={handleDrillDownToArea}
+                onOpenServingCellManager={handleOpenServingCellManager}
+              />
+            )}
+            {screen === 'rca' && (
+              <AreaCellRcaView
+                actor={effectiveActor}
+                initialAreaId={selectedAreaId}
+                initialCellId={selectedCellId}
+              />
+            )}
+            {screen === 'serving-cells' && (
+              <ServingCellManagementView actor={effectiveActor} initialZoneId={selectedZoneId} />
+            )}
+            {screen === 'site-locations' && <SiteLocationView actor={effectiveActor} />}
+            {screen === 'polygon-management' && (
+              <PolygonManagementView
+                currentUser={effectiveActor}
+                hasPermission={(perm) => effectiveActor.permissions.includes(perm)}
+              />
+            )}
+            {screen === 'dataops' && <DataOpsView actor={effectiveActor} />}
+            {screen === 'user-management' && (
+              <RbacAdminView actor={effectiveActor} onUsersChanged={loadIdentities} />
+            )}
+            {screen === 'admin-mode' && (
+              <AdminModeView
+                realActor={realActor}
+                effectiveActor={effectiveActor}
+                onModeStateChanged={handleModeStateChanged}
+              />
+            )}
+            {screen === 'specs' && <SpecsBlueprintView />}
+          </Suspense>
         </main>
       </div>
     </div>

@@ -19,8 +19,11 @@ import {
   Copy,
   FileWarning,
   Loader2,
+  Mail,
+  Play,
   Search,
   Send,
+  Server,
   ShieldAlert,
   ShieldCheck,
   Wrench,
@@ -72,6 +75,12 @@ export function AreaCellRcaView({ actor, initialAreaId, initialCellId }: AreaCel
   const [decisionComment, setDecisionComment] = useState('');
   const [submittingDecision, setSubmittingDecision] = useState(false);
   const [copiedMml, setCopiedMml] = useState(false);
+
+  // Operation Team Email & MAE MML API Execution state
+  const [opRecipientEmail, setOpRecipientEmail] = useState('anucha.r@telco-intranet.local');
+  const [opEmailNote, setOpEmailNote] = useState('');
+  const [sendingOpEmail, setSendingOpEmail] = useState(false);
+  const [executingMae, setExecutingMae] = useState(false);
 
   useEffect(() => {
     setAreaId(initialAreaId || 'ALL');
@@ -196,6 +205,56 @@ export function AreaCellRcaView({ actor, initialAreaId, initialCellId }: AreaCel
     await navigator.clipboard.writeText(mml);
     setCopiedMml(true);
     setTimeout(() => setCopiedMml(false), 1800);
+  };
+
+  const handleSendOperationEmail = async () => {
+    if (!activeCase) return;
+    setSendingOpEmail(true);
+    setActionBanner(null);
+    try {
+      const updated = await ranApi.sendOperationEmail(actor.userId, activeCase.caseId, {
+        recipientEmail: opRecipientEmail.trim() || 'anucha.r@telco-intranet.local',
+        note: opEmailNote.trim() || undefined,
+      });
+      setOpEmailNote('');
+      setActionBanner({
+        type: 'success',
+        message: `ส่ง Email พร้อม MAE API Payload ไปยัง Operation Team (${updated.maeDispatch?.recipientEmail}) เรียบร้อยแล้ว [${updated.maeDispatch?.dispatchId}]`,
+      });
+      await Promise.all([loadCell(selectedCellId), loadArea()]);
+      setSelectedCaseId(updated.caseId);
+    } catch (err) {
+      const apiErr = err instanceof ApiError ? err : new ApiError(500, 'ERROR', String(err));
+      setActionBanner({
+        type: apiErr.status === 403 ? 'sod' : 'error',
+        message: apiErr.message,
+      });
+    } finally {
+      setSendingOpEmail(false);
+    }
+  };
+
+  const handleExecuteMaeApi = async () => {
+    if (!activeCase) return;
+    setExecutingMae(true);
+    setActionBanner(null);
+    try {
+      const updated = await ranApi.executeMaeApi(actor.userId, activeCase.caseId);
+      setActionBanner({
+        type: 'success',
+        message: `${updated.maeDispatch?.maeResponseCode}: ${updated.maeDispatch?.maeResponseMessage}`,
+      });
+      await Promise.all([loadCell(selectedCellId), loadArea()]);
+      setSelectedCaseId(updated.caseId);
+    } catch (err) {
+      const apiErr = err instanceof ApiError ? err : new ApiError(500, 'ERROR', String(err));
+      setActionBanner({
+        type: apiErr.status === 403 ? 'sod' : 'error',
+        message: apiErr.message,
+      });
+    } finally {
+      setExecutingMae(false);
+    }
   };
 
   if (accessError) {
@@ -931,6 +990,192 @@ export function AreaCellRcaView({ actor, initialAreaId, initialCellId }: AreaCel
                   <p className="text-[11px] text-slate-400">
                     SoD Test Tip: Try clicking Approve while logged in as <strong>Somchai K. (RF Engineer)</strong> who created the draft to observe backend RBAC/SoD blocking, then switch to <strong>Pranee W. (Approver)</strong> to approve.
                   </p>
+                </div>
+
+                {/* Operation Team Email & MAE MML API Execution Workflow */}
+                <div className="p-5 bg-[#071122] border-t border-[#1C3254] space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+                      <Server className="w-4 h-4 text-[#B2D235]" />
+                      Operation Team Email &amp; MAE MML API Execution Flow
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold ${
+                        activeCase.maeDispatch?.status === 'MAE_EXECUTED'
+                          ? 'bg-[#11271F] text-[#B2D235] border border-[#B2D235]/40'
+                          : activeCase.maeDispatch?.status === 'EMAIL_SENT_PENDING_OP'
+                            ? 'bg-[#221E12] text-amber-300 border border-amber-400/40'
+                            : 'bg-[#10203B] text-slate-300 border border-[#223C68]'
+                      }`}
+                    >
+                      {activeCase.maeDispatch?.status ?? 'NOT_SENT'}
+                    </span>
+                  </div>
+
+                  {/* 3-Step Flow Stepper */}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+                    <div
+                      className={`p-3 rounded-md border ${
+                        ['APPROVED', 'DISPATCHED'].includes(activeCase.status)
+                          ? 'bg-[#11271F]/70 border-[#B2D235]/50 text-[#D4F060]'
+                          : 'bg-[#0B172C] border-[#1C3254] text-slate-400'
+                      }`}
+                    >
+                      <div className="font-mono text-[10px] font-bold">STEP 1 · HITL GATE</div>
+                      <div className="font-semibold text-white mt-0.5">
+                        {['APPROVED', 'DISPATCHED'].includes(activeCase.status)
+                          ? 'Approved by Governance'
+                          : 'Waiting for Approver'}
+                      </div>
+                    </div>
+
+                    <div
+                      className={`p-3 rounded-md border ${
+                        activeCase.maeDispatch
+                          ? 'bg-[#11271F]/70 border-[#B2D235]/50 text-[#D4F060]'
+                          : 'bg-[#0B172C] border-[#1C3254] text-slate-400'
+                      }`}
+                    >
+                      <div className="font-mono text-[10px] font-bold">STEP 2 · EMAIL OPERATION TEAM</div>
+                      <div className="font-semibold text-white mt-0.5 truncate">
+                        {activeCase.maeDispatch
+                          ? `Sent to ${activeCase.maeDispatch.recipientEmail}`
+                          : 'Send MML + MAE API Spec'}
+                      </div>
+                    </div>
+
+                    <div
+                      className={`p-3 rounded-md border ${
+                        activeCase.maeDispatch?.status === 'MAE_EXECUTED'
+                          ? 'bg-[#11271F]/70 border-[#B2D235]/50 text-[#D4F060]'
+                          : 'bg-[#0B172C] border-[#1C3254] text-slate-400'
+                      }`}
+                    >
+                      <div className="font-mono text-[10px] font-bold">STEP 3 · EXECUTE MAE API</div>
+                      <div className="font-semibold text-white mt-0.5">
+                        {activeCase.maeDispatch?.status === 'MAE_EXECUTED'
+                          ? 'MAE Value Changed (200 OK)'
+                          : 'Operation Team Execute MML'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {activeCase.shortTermAction.prohibitRfTuning || !activeCase.shortTermAction.mmlDraft ? (
+                    <div className="p-3 rounded-md bg-[#271222] border border-rose-500/40 text-xs text-rose-200 flex items-start gap-2">
+                      <FileWarning className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
+                      <span>
+                        <strong>Blocked by SOP Safety Guardrail:</strong> เคสนี้เป็นปัญหา Hardware/VSWR (หรือไม่มี MML Draft) จึงไม่อนุญาตให้ส่งคำสั่งจูนค่าไปยัง MAE API — กรุณาส่ง <strong>OM Field Ticket</strong> แทน
+                      </span>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Step 2 Controls: Send Email to Operation Team */}
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                        <div className="md:col-span-4">
+                          <label className="block text-[11px] text-slate-300 mb-1">
+                            Operation Team Email
+                          </label>
+                          <input
+                            type="email"
+                            value={opRecipientEmail}
+                            onChange={(e) => setOpRecipientEmail(e.target.value)}
+                            placeholder="ran-ops-mae@telco-intranet.local"
+                            className="w-full h-9 px-3 text-xs bg-[#0B172C] border border-[#254270] rounded-md text-white focus:outline-none focus:ring-2 focus:ring-[#B2D235]"
+                          />
+                        </div>
+                        <div className="md:col-span-5">
+                          <label className="block text-[11px] text-slate-300 mb-1">
+                            Instruction Note to Operation Team (Optional)
+                          </label>
+                          <input
+                            type="text"
+                            value={opEmailNote}
+                            onChange={(e) => setOpEmailNote(e.target.value)}
+                            placeholder="e.g. Execute during off-peak or verify target cell load < 70%"
+                            className="w-full h-9 px-3 text-xs bg-[#0B172C] border border-[#254270] rounded-md text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#B2D235]"
+                          />
+                        </div>
+                        <div className="md:col-span-3">
+                          <button
+                            type="button"
+                            disabled={
+                              sendingOpEmail ||
+                              !['APPROVED', 'DISPATCHED'].includes(activeCase.status)
+                            }
+                            onClick={handleSendOperationEmail}
+                            className="w-full h-9 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-bold text-[#061326] bg-[#B2D235] hover:bg-[#C5E443] disabled:opacity-40 rounded-md cursor-pointer whitespace-nowrap"
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                            {sendingOpEmail
+                              ? 'Sending...'
+                              : activeCase.maeDispatch
+                                ? 'Resend Op Email'
+                                : 'Send Email to Op Team'}
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Step 3 Controls: Email Preview + Operation Team Execute MAE API */}
+                      {activeCase.maeDispatch && (
+                        <div className="rounded-lg border border-[#1C3254] bg-[#0B172C] overflow-hidden">
+                          <div className="px-4 py-2.5 bg-[#081327] border-b border-[#182C50] flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="font-mono">
+                              <span className="text-[#B2D235] font-semibold">
+                                {activeCase.maeDispatch.dispatchId}
+                              </span>
+                              <span className="text-slate-400"> · To: </span>
+                              <span className="text-white">{activeCase.maeDispatch.recipientEmail}</span>
+                            </div>
+
+                            {activeCase.maeDispatch.status !== 'MAE_EXECUTED' && (
+                              <button
+                                type="button"
+                                disabled={executingMae}
+                                onClick={handleExecuteMaeApi}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-50 rounded cursor-pointer whitespace-nowrap"
+                              >
+                                <Play className="w-3.5 h-3.5" />
+                                {executingMae
+                                  ? 'Executing MAE API...'
+                                  : 'Execute API → Change Value in MAE (OM)'}
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="p-4 grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+                            <div>
+                              <div className="text-[11px] font-semibold text-slate-300 mb-1.5">
+                                Email Dispatched to Operation Team
+                              </div>
+                              <pre className="p-3 rounded bg-slate-950 text-slate-200 font-mono text-[11px] overflow-x-auto whitespace-pre-wrap leading-relaxed max-h-48">
+                                {`Subject: ${activeCase.maeDispatch.subject}\n\n${activeCase.maeDispatch.emailBody}`}
+                              </pre>
+                            </div>
+                            <div>
+                              <div className="text-[11px] font-semibold text-slate-300 mb-1.5">
+                                MAE Northbound API Request ({activeCase.maeDispatch.maeEndpoint})
+                              </div>
+                              <pre className="p-3 rounded bg-slate-950 text-sky-200 font-mono text-[11px] overflow-x-auto leading-relaxed max-h-48">
+                                {JSON.stringify(activeCase.maeDispatch.maeApiPayload, null, 2)}
+                              </pre>
+                            </div>
+                          </div>
+
+                          {activeCase.maeDispatch.status === 'MAE_EXECUTED' && (
+                            <div className="px-4 py-2.5 bg-[#11271F] border-t border-[#B2D235]/40 text-xs text-[#D4F060] flex flex-wrap items-center justify-between gap-2">
+                              <span>
+                                <strong>{activeCase.maeDispatch.maeResponseCode}:</strong>{' '}
+                                {activeCase.maeDispatch.maeResponseMessage}
+                              </span>
+                              <span className="font-mono text-[11px] text-slate-300">
+                                Executed by {activeCase.maeDispatch.executedBy}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               </>
             )}

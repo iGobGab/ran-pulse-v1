@@ -7,8 +7,15 @@ import type {
   AuthMeResponse,
   CellDetailResponse,
   IngestionOpsResponse,
+  LatLngPoint,
+  ManagedPolygon,
   NetworkOverviewResponse,
   PermissionCode,
+  PolygonDirectoryResponse,
+  PolygonFieldMappingRule,
+  PolygonLayerGroup,
+  PolygonSpatialMatchRow,
+  PolygonUploadVersion,
   RbacAdminResponse,
   RbacRole,
   RcaCase,
@@ -73,26 +80,82 @@ export function setAuthToken(token: string | null): void {
 async function apiFetch<T>(
   path: string,
   actorUserId: string,
-  options: RequestInit = {}
+  options: RequestInit & { timeoutMs?: number } = {}
 ): Promise<T> {
   const token = getAuthToken();
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Actor-User-Id': actorUserId,
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(options.headers || {}),
-    },
-  });
+  const { timeoutMs = 45000, ...fetchOptions } = options;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...fetchOptions,
+      signal: fetchOptions.signal || controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Actor-User-Id': actorUserId,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(fetchOptions.headers || {}),
+      },
+    });
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    const detail = isAbort
+      ? `หมดเวลาการเชื่อมต่อ (${Math.round(timeoutMs / 1000)} วินาที) — กรุณาตรวจสอบว่าเซิร์ฟเวอร์ทำงานอยู่`
+      : err instanceof Error
+        ? err.message
+        : 'Network error';
+    throw new ApiError(
+      0,
+      isAbort ? 'TIMEOUT' : 'NETWORK_ERROR',
+      `ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ (${detail})`
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 
-  const data = await res.json().catch(() => ({}));
+  const rawText = await res.text().catch(() => '');
+  let data: Record<string, unknown> = {};
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      // Non-JSON response (e.g. Vite SPA HTML fallback when backend hasn't been restarted)
+      if (res.ok && rawText.trim().startsWith('<')) {
+        throw new ApiError(
+          503,
+          'API_ROUTE_NOT_LOADED',
+          `API "${path}" ยังไม่ถูกโหลดในเซิร์ฟเวอร์ (ได้รับ HTML แทน JSON) — กรุณารีสตาร์ตเซิร์ฟเวอร์ (ปิดหน้าต่างเดิมแล้วรัน start-server.bat ใหม่)`
+        );
+      }
+    }
+  }
+
   if (!res.ok) {
+    const statusCauseMap: Record<number, string> = {
+      400: 'ข้อมูลคำขอไม่ถูกต้อง (Bad Request)',
+      401: 'ยังไม่ได้เข้าสู่ระบบหรือ Session หมดอายุ (Unauthorized)',
+      403: 'ไม่มีสิทธิ์เข้าถึง (Forbidden)',
+      404: 'ไม่พบข้อมูลหรือ Endpoint (Not Found)',
+      413: 'ขนาดข้อมูลใหญ่เกินขีดจำกัดของเซิร์ฟเวอร์ (Payload Too Large)',
+      500: 'เกิดข้อผิดพลาดภายในเซิร์ฟเวอร์ (Internal Server Error)',
+      502: 'เซิร์ฟเวอร์ปลายทางไม่ตอบสนอง (Bad Gateway)',
+      503: 'เซิร์ฟเวอร์ไม่พร้อมให้บริการชั่วคราว (Service Unavailable)',
+      504: 'การเชื่อมต่อหมดเวลา (Gateway Timeout)',
+    };
+    const serverMessage =
+      typeof data.message === 'string' && data.message.trim()
+        ? data.message.trim()
+        : rawText && !rawText.trim().startsWith('<')
+          ? rawText.trim().slice(0, 220)
+          : statusCauseMap[res.status] || res.statusText || 'Unknown error';
+    const code = typeof data.code === 'string' ? data.code : `HTTP_${res.status}`;
+    const fullMessage = `HTTP ${res.status} (${code}): ${serverMessage}`;
     throw new ApiError(
       res.status,
-      data.code || 'REQUEST_FAILED',
-      data.message || `Request failed with status ${res.status}`,
-      data.requiredPermission
+      code,
+      fullMessage,
+      typeof data.requiredPermission === 'string' ? data.requiredPermission : undefined
     );
   }
   return data as T;
@@ -137,8 +200,17 @@ export const ranApi = {
     setAuthToken(null);
   },
 
+  getAuthConfig: async (): Promise<{ demoLoginEnabled: boolean; environment: string }> => {
+    const res = await fetch(`${API_BASE}/auth/config`);
+    if (!res.ok) return { demoLoginEnabled: true, environment: 'development' };
+    return res.json();
+  },
+
   getIdentities: async (): Promise<{ identities: IdentityOption[] }> => {
-    const res = await fetch(`${API_BASE}/auth/identities`);
+    const token = getAuthToken();
+    const res = await fetch(`${API_BASE}/auth/identities`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
     if (!res.ok) throw new ApiError(res.status, 'DISCOVERY_ERROR', 'Failed to load RBAC identities.');
     return res.json();
   },
@@ -220,6 +292,21 @@ export const ranApi = {
     apiFetch<RcaCase>(`/rca/cases/${encodeURIComponent(caseId)}/decision`, actorUserId, {
       method: 'POST',
       body: JSON.stringify({ decision, comment }),
+    }),
+
+  sendOperationEmail: (
+    actorUserId: string,
+    caseId: string,
+    body: { recipientEmail: string; note?: string }
+  ) =>
+    apiFetch<RcaCase>(`/rca/cases/${encodeURIComponent(caseId)}/send-operation-email`, actorUserId, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  executeMaeApi: (actorUserId: string, caseId: string) =>
+    apiFetch<RcaCase>(`/rca/cases/${encodeURIComponent(caseId)}/execute-mae`, actorUserId, {
+      method: 'POST',
     }),
 
   getIngestionOps: (actorUserId: string, status: string = 'ALL') =>
@@ -320,6 +407,9 @@ export const ranApi = {
       system?: string;
       status?: string;
       search?: string;
+      page?: number;
+      pageSize?: number;
+      all?: boolean;
     } = {}
   ) => {
     const qs = new URLSearchParams();
@@ -328,6 +418,9 @@ export const ranApi = {
     if (params.system && params.system !== 'ALL') qs.set('system', params.system);
     if (params.status && params.status !== 'ALL') qs.set('status', params.status);
     if (params.search) qs.set('search', params.search);
+    if (params.page !== undefined) qs.set('page', String(params.page));
+    if (params.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
+    if (params.all) qs.set('all', 'true');
     const query = qs.toString();
     return apiFetch<SiteLocationDirectoryResponse>(
       `/site-locations${query ? `?${query}` : ''}`,
@@ -485,6 +578,154 @@ export const ranApi = {
       activeInventoryCellsSynced: number;
       zone: import('../../shared/types').LocationBoundaryZone | null;
     }>('/serving-cells/event-template/sync', actorUserId, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Polygon Management, Dynamic Attribute Headers & Spatial Master Mapping
+  getPolygons: (actorUserId: string) =>
+    apiFetch<PolygonDirectoryResponse>('/polygons', actorUserId),
+
+  importPolygonFile: (
+    actorUserId: string,
+    body: {
+      fileName: string;
+      format?: string;
+      textContent?: string;
+      contentBase64?: string;
+      dbfBase64?: string;
+      midTextContent?: string;
+      layerGroup: PolygonLayerGroup;
+      bufferMeters?: number;
+    }
+  ) =>
+    apiFetch<{
+      version: PolygonUploadVersion;
+      importedCount: number;
+      directory: PolygonDirectoryResponse;
+    }>('/polygons/import', actorUserId, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  downloadPolygonVersion: async (actorUserId: string, versionId: string, fileNameHint: string) => {
+    const token = getAuthToken();
+    const headers: Record<string, string> = { 'X-Actor-User-Id': actorUserId };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(
+      `${API_BASE}/polygons/versions/${encodeURIComponent(versionId)}/download`,
+      { headers }
+    );
+    if (!res.ok) {
+      throw new ApiError(res.status, 'DOWNLOAD_ERROR', 'ไม่สามารถดาวน์โหลดไฟล์ GeoJSON เวอร์ชันนี้ได้');
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileNameHint;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+
+  createPolygon: (
+    actorUserId: string,
+    body: {
+      name: string;
+      layerGroup: PolygonLayerGroup;
+      geometryType?: 'POLYGON' | 'LINE';
+      isActive?: boolean;
+      bufferMeters?: number;
+      polygon: LatLngPoint[];
+      attributes?: Record<string, string>;
+      sourceType?: 'DRAWN' | 'GEOJSON_IMPORT' | 'SEED';
+    }
+  ) =>
+    apiFetch<{ polygon: ManagedPolygon; directory: PolygonDirectoryResponse }>('/polygons', actorUserId, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  clearPolygons: (actorUserId: string, layerGroup: PolygonLayerGroup | 'ALL' = 'ALL') =>
+    apiFetch<PolygonDirectoryResponse>('/polygons/clear', actorUserId, {
+      method: 'POST',
+      body: JSON.stringify({ layerGroup }),
+    }),
+
+  updatePolygon: (
+    actorUserId: string,
+    polygonId: string,
+    body: {
+      name?: string;
+      layerGroup?: PolygonLayerGroup;
+      geometryType?: 'POLYGON' | 'LINE';
+      isActive?: boolean;
+      bufferMeters?: number;
+      polygon?: LatLngPoint[];
+      attributes?: Record<string, string>;
+    }
+  ) =>
+    apiFetch<{ polygon: ManagedPolygon; directory: PolygonDirectoryResponse }>(
+      `/polygons/${encodeURIComponent(polygonId)}`,
+      actorUserId,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }
+    ),
+
+  deletePolygon: (actorUserId: string, polygonId: string) =>
+    apiFetch<PolygonDirectoryResponse>(`/polygons/${encodeURIComponent(polygonId)}`, actorUserId, {
+      method: 'DELETE',
+    }),
+
+  addPolygonField: (
+    actorUserId: string,
+    body: { fieldName: string; scope?: 'POLYGON' | 'MASTER' | 'BOTH' }
+  ) =>
+    apiFetch<PolygonDirectoryResponse>('/polygons/fields', actorUserId, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  spatialMapPolygons: (
+    actorUserId: string,
+    body: {
+      polygonIds?: string[];
+      targetScope?: 'SITES' | 'CELLS' | 'BOTH';
+      bufferOverrideMeters?: number;
+      fieldMappings?: PolygonFieldMappingRule[];
+      includeInactive?: boolean;
+      limit?: number;
+    }
+  ) =>
+    apiFetch<{
+      matchedPolygons: number;
+      siteMatches: number;
+      cellMatches: number;
+      totalMatches: number;
+      matches: PolygonSpatialMatchRow[];
+    }>('/polygons/spatial-map', actorUserId, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  applyPolygonsToMaster: (
+    actorUserId: string,
+    body: {
+      polygonIds?: string[];
+      bufferOverrideMeters?: number;
+      fieldMappings: PolygonFieldMappingRule[];
+    }
+  ) =>
+    apiFetch<{
+      updatedSitesCount: number;
+      updatedFieldCount: number;
+      totalMatchedSites: number;
+      masterSiteFields: string[];
+      updatedBy: string;
+      updatedAt: string;
+    }>('/polygons/apply-to-master', actorUserId, {
       method: 'POST',
       body: JSON.stringify(body),
     }),

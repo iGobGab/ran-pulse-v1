@@ -30,8 +30,120 @@ tags:
     description: User Management, Permission Matrix, and Immutable Audit Trail
   - name: ServingCellManagement
     description: Mass Transportation Location Groups (OSM), Offline Polygon Boundary Import/Draw, and Serving Cell Master Data Sync
+  - name: AuthAndSession
+    description: Session-token login, passwordless QA test accounts, and auth configuration
+  - name: SiteLocationMaster
+    description: SLIMS Site Location (v_slims_pws_radio) paginated directory, validation preview, and atomic upsert
+  - name: AdminMode
+    description: Live vs Test Mode governance and Administrator test-user impersonation
 
 paths:
+  /health:
+    get:
+      summary: Cloud healthcheck endpoint (Railway / Docker)
+      security: []
+      responses:
+        '200':
+          description: Service healthy
+
+  /auth/login:
+    post:
+      tags: [AuthAndSession]
+      summary: Authenticate user (passwordless for Test accounts; scrypt password for Production accounts)
+      security: []
+      responses:
+        '200':
+          description: Bearer token and user profile
+
+  /auth/me:
+    get:
+      tags: [AuthAndSession]
+      summary: Verify active Bearer token session
+      responses:
+        '200':
+          description: Current authenticated user and Admin Mode state
+
+  /site-locations:
+    get:
+      tags: [SiteLocationMaster]
+      summary: List paginated Site Location records (v_slims_pws_radio)
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, default: 50 }
+        - name: search
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Paginated site location records and upload history
+
+  /site-locations/preview:
+    post:
+      tags: [SiteLocationMaster]
+      summary: Dry-run row validation (PASS/ERROR + INSERT/UPDATE preview) before upsert
+      responses:
+        '200':
+          description: Per-row validation report
+
+  /site-locations/upsert:
+    post:
+      tags: [SiteLocationMaster]
+      summary: Atomic Insert/Update into v_slims_pws_radio with user and timestamp lineage
+      responses:
+        '200':
+          description: Upsert batch summary
+
+  /rca/cases/{caseId}/send-operation-email:
+    post:
+      tags: [AgenticRCA]
+      summary: Send approved MML & MAE API payload email to Operation Team (Safety Guardrail enforced)
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Email dispatched and MAE payload queued
+
+  /rca/cases/{caseId}/execute-mae:
+    post:
+      tags: [AgenticRCA]
+      summary: Operation Team executes MAE Northbound API to apply MML parameter change
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: MAE MML executed and case updated
+
+  /admin/mode:
+    get:
+      tags: [AdminMode]
+      summary: Get current Live/Test mode state (ADMINISTRATOR only)
+      responses:
+        '200':
+          description: Current mode and test user list
+    put:
+      tags: [AdminMode]
+      summary: Switch between LIVE and TEST mode (ADMINISTRATOR only)
+      responses:
+        '200':
+          description: Updated mode state
+
+  /admin/impersonate:
+    post:
+      tags: [AdminMode]
+      summary: Impersonate a Test User in TEST mode or switch back to real Admin
+      responses:
+        '200':
+          description: Updated impersonation state
   /serving-cells/zones:
     get:
       tags: [ServingCellManagement]

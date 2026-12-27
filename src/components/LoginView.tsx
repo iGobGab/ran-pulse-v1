@@ -28,18 +28,25 @@ const DEFAULT_CREDENTIAL_HINTS: Record<string, string> = {
 };
 
 export function LoginView({ onLoginSuccess }: LoginViewProps) {
-  const [username, setUsername] = useState('admin');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [demoLoginEnabled, setDemoLoginEnabled] = useState(true);
   const [identities, setIdentities] = useState<IdentityOption[]>([]);
 
   useEffect(() => {
-    ranApi
-      .getIdentities()
-      .then((res) => setIdentities(res.identities))
-      .catch(() => {});
+    ranApi.getAuthConfig().then((cfg) => {
+      setDemoLoginEnabled(cfg.demoLoginEnabled);
+      if (cfg.demoLoginEnabled) {
+        setUsername((prev) => prev || 'admin');
+        ranApi
+          .getIdentities()
+          .then((res) => setIdentities(res.identities))
+          .catch(() => {});
+      }
+    });
   }, []);
 
   const matchedAccount = identities.find(
@@ -85,9 +92,19 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
 
   return (
     <div className="min-h-screen bg-[#060E1E] text-slate-100 flex items-center justify-center p-4">
-      <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+      <div
+        className={`w-full ${
+          demoLoginEnabled
+            ? 'max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch'
+            : 'max-w-md'
+        }`}
+      >
         {/* Left: Primary Login Card */}
-        <div className="lg:col-span-6 bg-[#0B172C] border border-[#1C3254] rounded-xl p-7 lg:p-9 flex flex-col justify-between shadow-2xl">
+        <div
+          className={`${
+            demoLoginEnabled ? 'lg:col-span-6' : ''
+          } bg-[#0B172C] border border-[#1C3254] rounded-xl p-7 lg:p-9 flex flex-col justify-between shadow-2xl`}
+        >
           <div className="space-y-6">
             <div className="flex items-center justify-between">
               <Ais5gLogo className="h-10 w-auto" />
@@ -191,7 +208,8 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
           </div>
         </div>
 
-        {/* Right: Account Directory & Quick Login Reference */}
+        {/* Right: Account Directory & Quick Login Reference (Demo/QA Mode Only) */}
+        {demoLoginEnabled && (
         <div className="lg:col-span-6 bg-[#081327] border border-[#1C3254] rounded-xl p-6 space-y-5 flex flex-col justify-between">
           <div className="space-y-5">
             {/* Production Accounts */}
@@ -282,6 +300,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
             <strong className="text-white">Admin Mode</strong> (สลับ Live/Test Mode และ Switch User)
           </div>
         </div>
+        )}
       </div>
     </div>
   );
