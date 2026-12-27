@@ -27,6 +27,7 @@ import type { AdminModeStateResponse, AppMode, AuthLoginResponse } from '../shar
 import { getAuthToken, ranApi, setAuthToken, type IdentityOption } from './api/client';
 import { Ais5gLogo } from './components/Ais5gLogo';
 import { LoginView } from './components/LoginView';
+import { RanAssistantChat } from './components/RanAssistantChat';
 
 const ExecutiveOverview = lazy(() =>
   import('./components/ExecutiveOverview').then((m) => ({ default: m.ExecutiveOverview }))
@@ -586,6 +587,13 @@ export default function App() {
           </Suspense>
         </main>
       </div>
+
+      <RanAssistantChat
+        actorUserId={effectiveActor.userId}
+        onNavigateRca={(areaId, cellId) => handleDrillDownToArea(areaId, cellId)}
+        onNavigateServingCells={(zoneId) => handleOpenServingCellManager(zoneId)}
+        onNavigateSiteLocations={() => setScreen('site-locations')}
+      />
     </div>
   );
 }

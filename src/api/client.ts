@@ -729,4 +729,20 @@ export const ranApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  askRanAssistant: (actorUserId: string, message: string) =>
+    apiFetch<{
+      answer: string;
+      usedLlm: boolean;
+      references: {
+        areas: Array<{ areaId: string; areaName: string; health: string }>;
+        rcaCases: Array<{ caseId: string; cellId: string; areaId: string }>;
+        sites: Array<{ siteCode: string; system: string; province: string }>;
+        zones: Array<{ zoneId: string; zoneName: string }>;
+      };
+      timestamp: string;
+    }>('/chat/ask', actorUserId, {
+      method: 'POST',
+      body: JSON.stringify({ message }),
+    }),
 };

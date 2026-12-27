@@ -1,0 +1,243 @@
+import type { LatLngPoint, ManagedPolygon, RegionCode } from '../../shared/types';
+
+// Real WGS84 Thailand Region polygons (for instant, accurate 6-region display on OSM)
+export const THAILAND_REGION_POLYGONS_WGS84: Record<RegionCode, LatLngPoint[]> = {
+  N: [
+    { lat: 20.46, lng: 99.85 },
+    { lat: 20.25, lng: 100.55 },
+    { lat: 19.45, lng: 101.28 },
+    { lat: 17.75, lng: 101.18 },
+    { lat: 16.45, lng: 101.35 },
+    { lat: 15.25, lng: 100.35 },
+    { lat: 15.25, lng: 99.15 },
+    { lat: 16.85, lng: 98.45 },
+    { lat: 18.65, lng: 97.68 },
+    { lat: 19.95, lng: 98.15 },
+  ],
+  NE: [
+    { lat: 18.42, lng: 101.35 },
+    { lat: 18.45, lng: 103.85 },
+    { lat: 17.45, lng: 104.85 },
+    { lat: 15.55, lng: 105.62 },
+    { lat: 14.32, lng: 105.25 },
+    { lat: 14.18, lng: 102.65 },
+    { lat: 14.65, lng: 101.25 },
+    { lat: 16.35, lng: 101.35 },
+    { lat: 17.65, lng: 101.22 },
+  ],
+  C: [
+    { lat: 15.25, lng: 99.18 },
+    { lat: 15.25, lng: 100.45 },
+    { lat: 14.75, lng: 101.25 },
+    { lat: 14.08, lng: 100.85 },
+    { lat: 13.45, lng: 100.05 },
+    { lat: 12.65, lng: 99.55 },
+    { lat: 10.95, lng: 99.38 },
+    { lat: 11.45, lng: 98.95 },
+    { lat: 13.85, lng: 98.55 },
+  ],
+  E: [
+    { lat: 14.18, lng: 101.05 },
+    { lat: 14.15, lng: 102.85 },
+    { lat: 12.65, lng: 102.68 },
+    { lat: 11.68, lng: 102.88 },
+    { lat: 12.65, lng: 101.15 },
+    { lat: 13.42, lng: 100.85 },
+  ],
+  BKK: [
+    { lat: 14.12, lng: 100.28 },
+    { lat: 14.12, lng: 100.92 },
+    { lat: 13.52, lng: 100.92 },
+    { lat: 13.52, lng: 100.28 },
+  ],
+  S: [
+    { lat: 10.85, lng: 99.35 },
+    { lat: 9.25, lng: 99.95 },
+    { lat: 7.45, lng: 100.48 },
+    { lat: 6.25, lng: 102.08 },
+    { lat: 5.65, lng: 101.15 },
+    { lat: 6.65, lng: 99.85 },
+    { lat: 8.15, lng: 98.28 },
+    { lat: 10.45, lng: 98.55 },
+  ],
+};
+
+// Known Thai Province centroids for fast fallback if OSM Nominatim is offline/rate-limited
+const PROVINCE_CENTROIDS: Record<string, LatLngPoint> = {
+  กรุงเทพมหานคร: { lat: 13.7563, lng: 100.5018 },
+  นนทบุรี: { lat: 13.8621, lng: 100.5144 },
+  ปทุมธานี: { lat: 14.0208, lng: 100.525 },
+  สมุทรปราการ: { lat: 13.5991, lng: 100.5998 },
+  เชียงใหม่: { lat: 18.7883, lng: 98.9853 },
+  เชียงราย: { lat: 19.9105, lng: 99.8406 },
+  พิษณุโลก: { lat: 16.8211, lng: 100.2659 },
+  เพชรบูรณ์: { lat: 16.419, lng: 101.1591 },
+  ตาก: { lat: 16.8839, lng: 99.1258 },
+  ขอนแก่น: { lat: 16.4322, lng: 102.8236 },
+  นครราชสีมา: { lat: 14.9799, lng: 102.0978 },
+  อุดรธานี: { lat: 17.4138, lng: 102.7872 },
+  อุบลราชธานี: { lat: 15.2287, lng: 104.8564 },
+  ชลบุรี: { lat: 13.3611, lng: 100.9847 },
+  ระยอง: { lat: 12.6814, lng: 101.2816 },
+  พระนครศรีอยุธยา: { lat: 14.3532, lng: 100.5689 },
+  ภูเก็ต: { lat: 7.8804, lng: 98.3923 },
+  สงขลา: { lat: 7.0087, lng: 100.4747 },
+  สุราษฎร์ธานี: { lat: 9.1382, lng: 99.3217 },
+  นครศรีธรรมราช: { lat: 8.4304, lng: 99.9631 },
+};
+
+const osmBoundaryCache = new Map<string, LatLngPoint[]>();
+
+function simplifyRing(coords: number[][], maxPts = 70): LatLngPoint[] {
+  const step = Math.max(1, Math.floor(coords.length / maxPts));
+  const pts: LatLngPoint[] = [];
+  for (let i = 0; i < coords.length; i += step) {
+    const c = coords[i];
+    if (Array.isArray(c) && c.length >= 2) {
+      const lng = Number(c[0]);
+      const lat = Number(c[1]);
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        pts.push({ lat, lng });
+      }
+    }
+  }
+  return pts;
+}
+
+function makeOctagonAround(center: LatLngPoint, radiusDegLat: number, radiusDegLng: number): LatLngPoint[] {
+  const pts: LatLngPoint[] = [];
+  for (let i = 0; i < 8; i++) {
+    const ang = (i * Math.PI * 2) / 8;
+    pts.push({
+      lat: Number((center.lat + Math.sin(ang) * radiusDegLat).toFixed(5)),
+      lng: Number((center.lng + Math.cos(ang) * radiusDegLng).toFixed(5)),
+    });
+  }
+  return pts;
+}
+
+/**
+ * Matches an uploaded/custom polygon from Polygon Management first.
+ */
+export function findMatchingManagedPolygon(
+  managedPolygons: ManagedPolygon[],
+  level: 'REGION' | 'PROVINCE' | 'DISTRICT' | 'SUBDISTRICT',
+  nameTh: string,
+  codeOrId: string
+): ManagedPolygon | null {
+  const cleanName = nameTh.replace(/^(จ\.|อ\.|ต\.|แขวง|เขต)/, '').trim().toLowerCase();
+  const cleanId = codeOrId.toLowerCase();
+  return (
+    managedPolygons.find((p) => {
+      if (!p.isActive || p.polygon.length < 3) return false;
+      if (p.layerGroup !== level) return false;
+      const pName = p.name.toLowerCase();
+      if (pName.includes(cleanName) || pName === cleanId) return true;
+      return Object.values(p.attributes).some((v) => {
+        const val = v.toLowerCase();
+        return val === cleanName || val.includes(cleanName) || val === cleanId;
+      });
+    }) || null
+  );
+}
+
+/**
+ * Loads real boundary GeoJSON from OpenStreetMap Nominatim when no custom polygon exists.
+ * Caches results in memory and falls back to Thailand WGS84 geometry if offline.
+ */
+export async function fetchOpenSourceBoundary(params: {
+  id: string;
+  level: 'REGION' | 'PROVINCE' | 'DISTRICT' | 'SUBDISTRICT';
+  nameTh: string;
+  parentNameTh?: string;
+}): Promise<LatLngPoint[]> {
+  const cacheKey = `${params.level}:${params.id}:${params.nameTh}`;
+  const cached = osmBoundaryCache.get(cacheKey);
+  if (cached) return cached;
+
+  if (params.level === 'REGION') {
+    const regionPoly = THAILAND_REGION_POLYGONS_WGS84[params.id as RegionCode];
+    if (regionPoly) {
+      osmBoundaryCache.set(cacheKey, regionPoly);
+      return regionPoly;
+    }
+  }
+
+  const cleanName = params.nameTh.replace(/\(.*?\)/g, '').trim();
+  const query =
+    params.level === 'PROVINCE'
+      ? `${cleanName.startsWith('จ.') ? cleanName.slice(2) : cleanName}, Thailand`
+      : params.level === 'DISTRICT'
+        ? `${cleanName.replace(/^(อ\.|เขต)/, '')}, ${params.parentNameTh || ''}, Thailand`
+        : `${cleanName.replace(/^(ต\.|แขวง)/, '')}, ${params.parentNameTh || ''}, Thailand`;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
+      query
+    )}&format=geojson&polygon_geojson=1&limit=1`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    });
+    clearTimeout(timer);
+
+    if (res.ok) {
+      const json = (await res.json()) as {
+        features?: Array<{
+          bbox?: [number, number, number, number];
+          geometry?: { type?: string; coordinates?: unknown };
+        }>;
+      };
+      const feat = json.features?.[0];
+      const geom = feat?.geometry;
+      if (geom?.type === 'Polygon' && Array.isArray(geom.coordinates)) {
+        const outer = (geom.coordinates as number[][][])[0];
+        if (outer) {
+          const pts = simplifyRing(outer);
+          if (pts.length >= 3) {
+            osmBoundaryCache.set(cacheKey, pts);
+            return pts;
+          }
+        }
+      } else if (geom?.type === 'MultiPolygon' && Array.isArray(geom.coordinates)) {
+        // Pick largest ring
+        const polys = geom.coordinates as number[][][][];
+        let bestOuter: number[][] = [];
+        for (const poly of polys) {
+          if (poly[0] && poly[0].length > bestOuter.length) bestOuter = poly[0];
+        }
+        const pts = simplifyRing(bestOuter);
+        if (pts.length >= 3) {
+          osmBoundaryCache.set(cacheKey, pts);
+          return pts;
+        }
+      } else if (feat?.bbox && feat.bbox.length === 4) {
+        const [minLng, minLat, maxLng, maxLat] = feat.bbox;
+        const pts = [
+          { lat: minLat, lng: minLng },
+          { lat: maxLat, lng: minLng },
+          { lat: maxLat, lng: maxLng },
+          { lat: minLat, lng: maxLng },
+        ];
+        osmBoundaryCache.set(cacheKey, pts);
+        return pts;
+      }
+    }
+  } catch {
+    // Offline or Nominatim timeout — fall back cleanly below
+  }
+
+  // Deterministic WGS84 fallback around known Thailand province centroid
+  const matchedProvKey = Object.keys(PROVINCE_CENTROIDS).find(
+    (k) => cleanName.includes(k) || (params.parentNameTh && params.parentNameTh.includes(k))
+  );
+  const baseCenter = matchedProvKey
+    ? PROVINCE_CENTROIDS[matchedProvKey]
+    : { lat: 13.7563, lng: 100.5018 };
+  const radius = params.level === 'PROVINCE' ? 0.35 : params.level === 'DISTRICT' ? 0.12 : 0.04;
+  const fallback = makeOctagonAround(baseCenter, radius, radius * 1.1);
+  osmBoundaryCache.set(cacheKey, fallback);
+  return fallback;
+}

@@ -25,6 +25,7 @@ import type {
   BeforePeriodPreset,
   HealthStatus,
   LocationBoundaryZone,
+  ManagedPolygon,
   NetworkOverviewResponse,
   RegionCode,
 } from '../../shared/types';
@@ -182,8 +183,16 @@ export function ExecutiveOverview({
   const [growthAlertPct, setGrowthAlertPct] = useState<number>(10);
 
   const [data, setData] = useState<NetworkOverviewResponse | null>(null);
+  const [managedPolygons, setManagedPolygons] = useState<ManagedPolygon[]>([]);
   const [loading, setLoading] = useState(true);
   const [accessError, setAccessError] = useState<ApiError | null>(null);
+
+  useEffect(() => {
+    ranApi
+      .getPolygons(actor.userId)
+      .then((res) => setManagedPolygons(res.polygons || []))
+      .catch(() => {});
+  }, [actor.userId]);
 
   const handleRegionChange = (next: RegionCode | 'ALL') => {
     setRegion(next);
@@ -700,6 +709,7 @@ export function ExecutiveOverview({
           {/* Embedded Interactive Traffic Infographic (Region -> Province -> District) */}
           <TrafficInfographicMap
             geo={geoHierarchy}
+            managedPolygons={managedPolygons}
             onSelectRegion={handleRegionChange}
             onSelectProvince={handleProvinceChange}
             onSelectDistrict={setDistrict}
@@ -772,6 +782,7 @@ export function ExecutiveOverview({
         <div className="space-y-5">
           <TrafficInfographicMap
             geo={geoHierarchy}
+            managedPolygons={managedPolygons}
             onSelectRegion={handleRegionChange}
             onSelectProvince={handleProvinceChange}
             onSelectDistrict={setDistrict}
@@ -892,6 +903,7 @@ export function ExecutiveOverview({
           {/* Embedded Traffic Infographic Map (Compact) + RRC User Trend & Top Sectors */}
           <TrafficInfographicMap
             geo={geoHierarchy}
+            managedPolygons={managedPolygons}
             onSelectRegion={handleRegionChange}
             onSelectProvince={handleProvinceChange}
             onSelectDistrict={setDistrict}

@@ -3388,6 +3388,216 @@ export function createApiApp(): express.Express {
     });
   });
 
+  // ===========================================================================
+  // AI RAN ASSISTANT CHAT (KPI, ROOT CAUSE, SITE LOCATION, SERVING CELL)
+  // ===========================================================================
+  app.post('/api/v1/chat/ask', requirePermission('overview:read'), async (req: AuthenticatedRequest, res) => {
+    const rawMsg = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    if (!rawMsg) {
+      res.status(400).json({ code: 'EMPTY_MESSAGE', message: 'กรุณาระบุคำถามที่ต้องการค้นหา' });
+      return;
+    }
+
+    const q = rawMsg.toLowerCase();
+    const tokens = q
+      .replace(/[^\p{L}\p{N}_.-]+/gu, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 2);
+
+    const latestMap = getLatestCellPointMap();
+    const areaRows = buildAreaOverviewRows(latestMap);
+
+    // 1. Match Areas & Regions KPI
+    const matchedAreas = areaRows.filter(
+      (a) =>
+        tokens.some(
+          (t) =>
+            a.areaName.toLowerCase().includes(t) ||
+            a.eventName.toLowerCase().includes(t) ||
+            a.areaId.toLowerCase().includes(t)
+        ) ||
+        q.includes('kpi') ||
+        q.includes('traffic') ||
+        q.includes('congest') ||
+        q.includes('ภาพรวม') ||
+        q.includes('ปัญหา')
+    );
+
+    // 2. Match Cells
+    const matchedCells = CELLS.filter((c) =>
+      tokens.some(
+        (t) =>
+          c.cellId.toLowerCase().includes(t) ||
+          c.siteId.toLowerCase().includes(t) ||
+          c.areaId.toLowerCase().includes(t) ||
+          c.vendor.toLowerCase().includes(t) ||
+          c.rat.toLowerCase().includes(t)
+      )
+    ).slice(0, 8);
+
+    // 3. Match RCA Cases
+    const matchedRca = state.rcaCases.filter(
+      (r) =>
+        tokens.some(
+          (t) =>
+            r.caseId.toLowerCase().includes(t) ||
+            r.cellId.toLowerCase().includes(t) ||
+            r.areaId.toLowerCase().includes(t) ||
+            r.rootCauseCategory.toLowerCase().includes(t) ||
+            r.rootCauseSummary.toLowerCase().includes(t)
+        ) ||
+        q.includes('root cause') ||
+        q.includes('rca') ||
+        q.includes('สาเหตุ') ||
+        q.includes('alarm')
+    );
+
+    // 4. Match Site Locations (v_slims_pws_radio)
+    const matchedSites = state.siteLocations
+      .filter((s) =>
+        tokens.some(
+          (t) =>
+            s.SITE_CODE.toLowerCase().includes(t) ||
+            s.LOCATION_CODE.toLowerCase().includes(t) ||
+            s.SITE_NAME_TH.toLowerCase().includes(t) ||
+            s.SITE_NAME_EN.toLowerCase().includes(t) ||
+            s.PROVINCE.toLowerCase().includes(t) ||
+            s.AMPHUR.toLowerCase().includes(t) ||
+            s.TUMBOL.toLowerCase().includes(t) ||
+            s.REGION.toLowerCase().includes(t) ||
+            s.SYSTEM.toLowerCase().includes(t)
+        )
+      )
+      .slice(0, 8);
+
+    // 5. Match Serving Zones & Managed Polygons
+    const matchedZones = state.zones.filter((z) =>
+      tokens.some(
+        (t) =>
+          z.zoneName.toLowerCase().includes(t) ||
+          z.zoneId.toLowerCase().includes(t) ||
+          z.servingCellIds.some((cid) => cid.toLowerCase().includes(t))
+      )
+    );
+
+    const matchedPolygons = state.managedPolygons
+      .filter((p) =>
+        tokens.some(
+          (t) =>
+            p.name.toLowerCase().includes(t) ||
+            p.layerGroup.toLowerCase().includes(t) ||
+            Object.values(p.attributes).some((v) => v.toLowerCase().includes(t))
+        )
+      )
+      .slice(0, 6);
+
+    // Build deterministic grounded Thai answer
+    const sections: string[] = [];
+
+    if (matchedAreas.length > 0 && (q.includes('kpi') || q.includes('traffic') || q.includes('congest') || q.includes('ภาพรวม') || matchedRca.length === 0)) {
+      const topAreas = [...matchedAreas].sort((a, b) => a.cssrRatioPct - b.cssrRatioPct).slice(0, 4);
+      sections.push(
+        `📊 **สรุป KPI & Traffic รายพื้นที่ (${topAreas.length} พื้นที่):**\n` +
+          topAreas
+            .map(
+              (a) =>
+                `• **${a.areaName}** (${a.health}) — CSSR: \`${a.cssrRatioPct.toFixed(2)}%\`, DCR: \`${a.dcrRatioPct.toFixed(2)}%\`, PRB: \`${a.prbWeightedPct.toFixed(1)}%\`, Traffic: \`${a.trafficTb} TB\` (${a.trafficDeltaPct >= 0 ? '+' : ''}${a.trafficDeltaPct.toFixed(1)}%)`
+            )
+            .join('\n')
+      );
+    }
+
+    if (matchedRca.length > 0) {
+      sections.push(
+        `🔍 **ผลการวิเคราะห์ Root Cause (${matchedRca.length} เคส):**\n` +
+          matchedRca
+            .slice(0, 4)
+            .map(
+              (r) =>
+                `• **${r.cellId}** [${r.caseId}] — **${r.rootCauseCategory}** (${Math.round(r.confidence * 100)}% confidence)\n  ↳ ${r.rootCauseSummary}\n  ↳ แนวทางแก้ไข: ${r.recommendedAction} (Status: \`${r.status}\`)`
+            )
+            .join('\n')
+      );
+    }
+
+    if (matchedSites.length > 0) {
+      sections.push(
+        `📡 **ข้อมูล Site Location (\`v_slims_pws_radio\`, พบ ${matchedSites.length} รายการ):**\n` +
+          matchedSites
+            .map(
+              (s) =>
+                `• **${s.SITE_CODE}** (${s.SYSTEM}) — ${s.SITE_NAME_TH || s.SITE_NAME_EN}\n  ↳ ${s.TUMBOL} · ${s.AMPHUR} · ${s.PROVINCE} (${s.REGION}) | พิกัด: \`${s.LATITUDE_WGS84.toFixed(5)}, ${s.LONGITUDE_WGS84.toFixed(5)}\` | สถานะ: \`${s.STATUS}\``
+            )
+            .join('\n')
+      );
+    }
+
+    if (matchedZones.length > 0 || matchedCells.length > 0 || matchedPolygons.length > 0) {
+      const zoneLines = matchedZones.map(
+        (z) =>
+          `• โซน **${z.zoneName}** (${z.category}, Buffer ${z.bufferMeters}m) — Serving Cells (${z.servingCellIds.length}): \`${z.servingCellIds.slice(0, 6).join(', ')}\``
+      );
+      const cellLines = matchedCells.map((c) => {
+        const pt = latestMap.get(c.cellId);
+        return `• Cell **${c.cellId}** (${c.vendor} ${c.rat}, Azimuth ${c.azimuthDeg}°) — PRB: \`${pt ? pt.prbUtilPct.toFixed(1) : '-'}%\`, CSSR: \`${pt ? pt.cssrPct.toFixed(2) : '-'}%\`, Health: \`${pt?.health || 'HEALTHY'}\``;
+      });
+      const polyLines = matchedPolygons.map(
+        (p) =>
+          `• Polygon **${p.name}** [${p.layerGroup}] — ${p.isActive ? 'ACTIVE' : 'INACTIVE'}, Buffer ${p.bufferMeters}m`
+      );
+      sections.push(
+        `🎯 **ข้อมูล Serving Cell & Polygon Boundary:**\n` +
+          [...zoneLines, ...cellLines, ...polyLines].slice(0, 8).join('\n')
+      );
+    }
+
+    if (sections.length === 0) {
+      sections.push(
+        `ไม่พบข้อมูลที่ตรงกับ "${rawMsg}" โดยตรง — ลองถามด้วย:\n` +
+          `• ชื่อพื้นที่/KPI เช่น *"สรุป KPI และพื้นที่ที่ Congested"* หรือ *"KPI เชียงใหม่ / สีลม"*\n` +
+          `• Root Cause / Cell เช่น *"Root cause ของ BKK004N26_1"*\n` +
+          `• พิกัด Site Location เช่น *"หา site_code SDABA"* หรือ *"Site ในกรุงเทพ"*\n` +
+          `• Serving Cell เช่น *"Serving cell แนวรถไฟฟ้า BTS / ทางด่วน"*`
+      );
+    }
+
+    let finalAnswer = sections.join('\n\n');
+    let usedLlm = false;
+
+    // Optional Gemini synthesis when GEMINI_API_KEY is configured
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (apiKey && apiKey !== 'MY_GEMINI_API_KEY' && sections.length > 0) {
+      try {
+        const { GoogleGenAI } = await import('@google/genai');
+        const ai = new GoogleGenAI({ apiKey });
+        const modelId = process.env.GEMINI_TRIAGE_MODEL || 'gemini-2.5-flash';
+        const prompt = `คุณคือ AIS RAN Pulse Assistant ตอบคำถามผู้ใช้เป็นภาษาไทยอย่างกระชับ ชัดเจน โดยอ้างอิงเฉพาะข้อมูลจริงด้านล่างนี้เท่านั้น (ห้ามแต่งตัวเลขเพิ่ม):\n\nคำถาม: ${rawMsg}\n\nข้อมูลจากระบบ:\n${finalAnswer}`;
+        const result = await Promise.race([
+          ai.models.generateContent({ model: modelId, contents: prompt }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
+        ]);
+        if (result && typeof result.text === 'string' && result.text.trim()) {
+          finalAnswer = result.text.trim();
+          usedLlm = true;
+        }
+      } catch {
+        // Keep deterministic grounded answer cleanly
+      }
+    }
+
+    res.json({
+      answer: finalAnswer,
+      usedLlm,
+      references: {
+        areas: matchedAreas.slice(0, 4).map((a) => ({ areaId: a.areaId, areaName: a.areaName, health: a.health })),
+        rcaCases: matchedRca.slice(0, 4).map((r) => ({ caseId: r.caseId, cellId: r.cellId, areaId: r.areaId })),
+        sites: matchedSites.slice(0, 5).map((s) => ({ siteCode: s.SITE_CODE, system: s.SYSTEM, province: s.PROVINCE })),
+        zones: matchedZones.slice(0, 4).map((z) => ({ zoneId: z.zoneId, zoneName: z.zoneName })),
+      },
+      timestamp: new Date().toISOString(),
+    });
+  });
+
   // Ensure unknown /api/* routes return JSON 404 instead of falling through to Vite SPA HTML
   app.use('/api', (req, res) => {
     res.status(404).json({

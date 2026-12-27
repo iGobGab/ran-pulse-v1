@@ -1,11 +1,20 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, ChevronRight, Layers } from 'lucide-react';
-import type { GeoHierarchyState, GeoInfographicNode, RegionCode } from '../../shared/types';
+import type {
+  GeoHierarchyState,
+  GeoInfographicNode,
+  LatLngPoint,
+  ManagedPolygon,
+  RegionCode,
+} from '../../shared/types';
+import { TileGisMap, type BasemapMode, type MapPolygonItem } from './TileGisMap';
+import { fetchOpenSourceBoundary, findMatchingManagedPolygon } from '../utils/osmBoundaryLoader';
 
 type MapMetricMode = 'traffic_delta' | 'sum_traffic' | 'users' | 'congested';
 
 interface TrafficInfographicMapProps {
   geo: GeoHierarchyState;
+  managedPolygons?: ManagedPolygon[];
   onSelectRegion: (region: RegionCode | 'ALL') => void;
   onSelectProvince: (provinceId: string | 'ALL') => void;
   onSelectDistrict: (districtId: string | 'ALL') => void;
@@ -51,6 +60,7 @@ function getPolygonFill(
 
 export function TrafficInfographicMap({
   geo,
+  managedPolygons = [],
   onSelectRegion,
   onSelectProvince,
   onSelectDistrict,
@@ -58,6 +68,12 @@ export function TrafficInfographicMap({
 }: TrafficInfographicMapProps) {
   const [metricMode, setMetricMode] = useState<MapMetricMode>('traffic_delta');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [basemapMode, setBasemapMode] = useState<BasemapMode>('OSM');
+  const [resolvedGeoms, setResolvedGeoms] = useState<
+    Record<string, { pts: LatLngPoint[]; source: 'CUSTOM' | 'OSM' }>
+  >({});
+  const [mapCenter, setMapCenter] = useState<LatLngPoint>({ lat: 13.7563, lng: 100.5018 });
+  const [mapZoom, setMapZoom] = useState<number>(5.6);
 
   const sortedNodes = useMemo(() => {
     return [...geo.infographicNodes].sort((a, b) => {
@@ -79,6 +95,110 @@ export function TrafficInfographicMap({
   const selectedRegionObj = geo.regions.find((r) => r.code === geo.selectedRegion);
   const selectedProvinceObj = geo.provinces.find((p) => p.id === geo.selectedProvince);
   const selectedDistrictObj = geo.districts.find((d) => d.id === geo.selectedDistrict);
+
+  // Resolve polygons: Custom ManagedPolygon first -> OpenStreetMap Nominatim boundary fallback
+  useEffect(() => {
+    let cancelled = false;
+    const loadBoundaries = async () => {
+      const parentNameTh =
+        geo.selectedProvince !== 'ALL'
+          ? selectedProvinceObj?.nameTh
+          : geo.selectedRegion !== 'ALL'
+            ? selectedRegionObj?.nameTh
+            : undefined;
+
+      const entries = await Promise.all(
+        geo.infographicNodes.map(async (node) => {
+          const custom = findMatchingManagedPolygon(
+            managedPolygons,
+            node.level,
+            node.nameTh,
+            node.id
+          );
+          if (custom) {
+            return [node.id, { pts: custom.polygon, source: 'CUSTOM' as const }] as const;
+          }
+          const osmPts = await fetchOpenSourceBoundary({
+            id: node.id,
+            level: node.level,
+            nameTh: node.nameTh,
+            parentNameTh,
+          });
+          return [node.id, { pts: osmPts, source: 'OSM' as const }] as const;
+        })
+      );
+
+      if (cancelled) return;
+      const nextMap: Record<string, { pts: LatLngPoint[]; source: 'CUSTOM' | 'OSM' }> = {};
+      let minLat = Infinity;
+      let maxLat = -Infinity;
+      let minLng = Infinity;
+      let maxLng = -Infinity;
+      for (const [id, item] of entries) {
+        nextMap[id] = item;
+        for (const pt of item.pts) {
+          if (pt.lat < minLat) minLat = pt.lat;
+          if (pt.lat > maxLat) maxLat = pt.lat;
+          if (pt.lng < minLng) minLng = pt.lng;
+          if (pt.lng > maxLng) maxLng = pt.lng;
+        }
+      }
+      setResolvedGeoms(nextMap);
+
+      if (Number.isFinite(minLat) && Number.isFinite(maxLat)) {
+        const span = Math.max(maxLat - minLat, maxLng - minLng);
+        let z = 5.6;
+        if (span < 0.25) z = 11.2;
+        else if (span < 0.8) z = 9.6;
+        else if (span < 2.2) z = 8.2;
+        else if (span < 5.5) z = 7.0;
+        setMapCenter({ lat: (minLat + maxLat) / 2, lng: (minLng + maxLng) / 2 });
+        setMapZoom(z);
+      }
+    };
+    void loadBoundaries();
+    return () => {
+      cancelled = true;
+    };
+  }, [geo.infographicNodes, geo.selectedRegion, geo.selectedProvince, managedPolygons, selectedProvinceObj?.nameTh, selectedRegionObj?.nameTh]);
+
+  const tilePolygons = useMemo<MapPolygonItem[]>(() => {
+    return geo.infographicNodes
+      .map((node) => {
+        const geom = resolvedGeoms[node.id];
+        if (!geom || geom.pts.length < 3) return null;
+        const isSel = node.level === 'DISTRICT' && geo.selectedDistrict === node.id;
+        const style = getPolygonFill(
+          node,
+          metricMode,
+          geo.compareParams.growthAlertPct,
+          maxTrafficTb,
+          isSel
+        );
+        const primaryMetricText =
+          metricMode === 'sum_traffic'
+            ? `${node.sumTrafficAfterTb.toFixed(0)} TB`
+            : metricMode === 'users'
+              ? `${node.usersDeltaPct >= 0 ? '+' : ''}${node.usersDeltaPct.toFixed(1)}%`
+              : metricMode === 'congested'
+                ? `${node.congestedSectors} cong`
+                : `${node.trafficDeltaPct >= 0 ? '+' : ''}${node.trafficDeltaPct.toFixed(1)}%`;
+        return {
+          polygonId: node.id,
+          name: `${node.nameTh} (${primaryMetricText})`,
+          isActive: true,
+          polygon: geom.pts,
+          strokeColor: style.stroke,
+          fillColor: `${style.fill}99`,
+        } as MapPolygonItem;
+      })
+      .filter((x): x is MapPolygonItem => x !== null);
+  }, [geo.infographicNodes, geo.selectedDistrict, geo.compareParams.growthAlertPct, resolvedGeoms, metricMode, maxTrafficTb]);
+
+  const hasCustomSource = useMemo(
+    () => Object.values(resolvedGeoms).some((v) => v.source === 'CUSTOM'),
+    [resolvedGeoms]
+  );
 
   const handleNodeClick = (node: GeoInfographicNode) => {
     if (node.level === 'REGION') {
@@ -249,110 +369,32 @@ export function TrafficInfographicMap({
 
       {/* Main Split: Boundary Choropleth Infographic + Detailed Sub-Area Breakdown Table */}
       <div className={`grid grid-cols-1 ${compact ? 'xl:grid-cols-12' : 'lg:grid-cols-12'} divide-y lg:divide-y-0 lg:divide-x divide-[#182C50]`}>
-        {/* Left: SVG Boundary Infographic Map */}
+        {/* Left: OpenStreetMap / Custom Polygon Boundary Map */}
         <div className={`${compact ? 'xl:col-span-6' : 'lg:col-span-6'} p-4 flex flex-col justify-between bg-[#071122]`}>
           <div className="relative w-full">
-            <svg
-              viewBox={geo.infographicViewBox}
-              className={`w-full ${compact ? 'h-[310px]' : 'h-[370px]'} select-none`}
-              role="img"
-              aria-label={geo.infographicTitleTh}
-            >
-              {/* Subtle GIS Latitude/Longitude Grid */}
-              <defs>
-                <pattern id="aisGeoGrid" width="32" height="32" patternUnits="userSpaceOnUse">
-                  <path
-                    d="M 32 0 L 0 0 0 32"
-                    fill="none"
-                    stroke="#132545"
-                    strokeWidth="0.7"
-                  />
-                </pattern>
-              </defs>
-              <rect width="100%" height="100%" fill="url(#aisGeoGrid)" rx="8" />
-
-              {geo.infographicNodes.map((node) => {
-                const isSelected =
-                  (node.level === 'DISTRICT' && geo.selectedDistrict === node.id) ||
-                  hoveredId === node.id;
-                const style = getPolygonFill(
-                  node,
-                  metricMode,
-                  geo.compareParams.growthAlertPct,
-                  maxTrafficTb,
-                  node.level === 'DISTRICT' && geo.selectedDistrict === node.id
-                );
-
-                const primaryMetricText =
-                  metricMode === 'sum_traffic'
-                    ? `${node.sumTrafficAfterTb.toFixed(0)} TB`
-                    : metricMode === 'users'
-                      ? `${node.usersDeltaPct >= 0 ? '+' : ''}${node.usersDeltaPct.toFixed(1)}%`
-                      : metricMode === 'congested'
-                        ? `${node.congestedSectors} cong`
-                        : `${node.trafficDeltaPct >= 0 ? '+' : ''}${node.trafficDeltaPct.toFixed(1)}%`;
-
-                return (
-                  <g
-                    key={node.id}
-                    onClick={() => handleNodeClick(node)}
-                    onMouseEnter={() => setHoveredId(node.id)}
-                    onMouseLeave={() => setHoveredId(null)}
-                    className="cursor-pointer transition-opacity"
-                  >
-                    <path
-                      d={node.svgPath}
-                      fill={style.fill}
-                      stroke={isSelected ? '#B2D235' : style.stroke}
-                      strokeWidth={isSelected ? 2.4 : 1.3}
-                      className="transition-colors duration-150"
-                    />
-                    <text
-                      x={node.labelX}
-                      y={node.labelY - 5}
-                      textAnchor="middle"
-                      fill="#F1F5F9"
-                      fontSize={node.level === 'REGION' ? '11.5' : '10'}
-                      fontWeight="700"
-                    >
-                      {node.nameTh.length > 16 ? `${node.nameTh.slice(0, 15)}…` : node.nameTh}
-                    </text>
-                    <text
-                      x={node.labelX}
-                      y={node.labelY + 10}
-                      textAnchor="middle"
-                      fill={
-                        node.trafficDeltaPct >= geo.compareParams.growthAlertPct
-                          ? '#FDE047'
-                          : '#B2D235'
-                      }
-                      fontSize="10.5"
-                      fontFamily="'IBM Plex Mono', monospace"
-                      fontWeight="700"
-                    >
-                      {primaryMetricText}
-                    </text>
-                    {node.level === 'REGION' && (
-                      <text
-                        x={node.labelX}
-                        y={node.labelY + 23}
-                        textAnchor="middle"
-                        fill="#94A3B8"
-                        fontSize="9"
-                        fontFamily="'IBM Plex Mono', monospace"
-                      >
-                        {node.sumTrafficAfterTb.toFixed(0)} TB
-                      </text>
-                    )}
-                  </g>
-                );
-              })}
-            </svg>
+            <TileGisMap
+              center={mapCenter}
+              zoom={mapZoom}
+              onViewChange={(c, z) => {
+                setMapCenter(c);
+                setMapZoom(z);
+              }}
+              basemapMode={basemapMode}
+              onBasemapModeChange={setBasemapMode}
+              polygons={tilePolygons}
+              selectedPolygonId={geo.selectedDistrict !== 'ALL' ? geo.selectedDistrict : hoveredId}
+              onSelectPolygon={(id) => {
+                const node = geo.infographicNodes.find((n) => n.id === id);
+                if (node) handleNodeClick(node);
+              }}
+              labelMinZoom={5}
+              height={compact ? 320 : 380}
+            />
           </div>
 
-          {/* Legend & Hovered Node Telemetry Bar */}
+          {/* Legend & Boundary Source Bar */}
           <div className="mt-3 pt-3 border-t border-[#182C50] flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <div className="flex items-center gap-3 text-slate-400">
+            <div className="flex flex-wrap items-center gap-3 text-slate-400">
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-xs bg-[#15385A] border border-[#38BDF8]" />
                 Normal
@@ -368,6 +410,9 @@ export function TrafficInfographicMap({
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-xs bg-[#6C2232] border border-[#FB7185]" />
                 Surge
+              </span>
+              <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-300">
+                {hasCustomSource ? 'Source: Custom Polygons + OSM' : 'Source: OpenStreetMap (Auto)'}
               </span>
             </div>
             {hoveredNode && (
