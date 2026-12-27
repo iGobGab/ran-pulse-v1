@@ -3414,7 +3414,7 @@ export function createApiApp(): express.Express {
     const latestMap = new Map<string, CellHourlyPoint>();
     for (const pt of state.hourlyKpi) {
       const existing = latestMap.get(pt.cellId);
-      if (!existing || pt.timestamp > existing.timestamp) {
+      if (!existing || pt.periodStart > existing.periodStart) {
         latestMap.set(pt.cellId, pt);
       }
     }

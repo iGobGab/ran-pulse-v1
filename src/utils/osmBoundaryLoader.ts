@@ -44,7 +44,7 @@ export const THAILAND_REGION_POLYGONS_WGS84: Record<RegionCode, LatLngPoint[]> =
     { lat: 12.65, lng: 101.15 },
     { lat: 13.42, lng: 100.85 },
   ],
-  BKK: [
+  BMA: [
     { lat: 14.12, lng: 100.28 },
     { lat: 14.12, lng: 100.92 },
     { lat: 13.52, lng: 100.92 },
