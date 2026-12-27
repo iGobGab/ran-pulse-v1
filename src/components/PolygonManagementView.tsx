@@ -1098,6 +1098,7 @@ export function PolygonManagementView({
                     <Globe className="h-3.5 w-3.5" />
                     Import from OpenStreetMap (Overpass/Nominatim)
                   </button>
+                  </div>
                 </div>
               )}
 
@@ -1140,8 +1141,6 @@ export function PolygonManagementView({
                       {osmImporting ? 'Fetching OSM...' : 'Fetch & Save'}
                     </button>
                   </div>
-                </div>
-              )}
                 </div>
               )}
             </div>
