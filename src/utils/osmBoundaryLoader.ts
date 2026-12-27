@@ -163,20 +163,24 @@ export async function fetchOpenSourceBoundary(params: {
     }
   }
 
-  const cleanName = params.nameTh.replace(/\(.*?\)/g, '').trim();
+  const cleanName = params.nameTh.replace(/\(.*?\)/g, '').replace(/^(จ\.|อ\.|ต\.|แขวง|เขต)/, '').trim();
+  const cleanParent = (params.parentNameTh || '')
+    .replace(/\(.*?\)/g, '')
+    .replace(/^(จ\.|อ\.|ต\.|แขวง|เขต)/, '')
+    .trim();
   const query =
     params.level === 'PROVINCE'
-      ? `${cleanName.startsWith('จ.') ? cleanName.slice(2) : cleanName}, Thailand`
+      ? `จังหวัด${cleanName}, Thailand`
       : params.level === 'DISTRICT'
-        ? `${cleanName.replace(/^(อ\.|เขต)/, '')}, ${params.parentNameTh || ''}, Thailand`
-        : `${cleanName.replace(/^(ต\.|แขวง)/, '')}, ${params.parentNameTh || ''}, Thailand`;
+        ? `อำเภอ${cleanName}, ${cleanParent}, Thailand`
+        : `${cleanName}, ${cleanParent}, Thailand`;
 
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 6500);
     const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
       query
-    )}&format=geojson&polygon_geojson=1&limit=1`;
+    )}&format=geojson&polygon_geojson=1&limit=5`;
     const res = await fetch(url, {
       signal: controller.signal,
       headers: { Accept: 'application/json' },
@@ -190,7 +194,12 @@ export async function fetchOpenSourceBoundary(params: {
           geometry?: { type?: string; coordinates?: unknown };
         }>;
       };
-      const feat = json.features?.[0];
+      const features = json.features || [];
+      const polyFeat =
+        features.find(
+          (f) => f.geometry?.type === 'Polygon' || f.geometry?.type === 'MultiPolygon'
+        ) || features[0];
+      const feat = polyFeat;
       const geom = feat?.geometry;
       if (geom?.type === 'Polygon' && Array.isArray(geom.coordinates)) {
         const outer = (geom.coordinates as number[][][])[0];

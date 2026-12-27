@@ -145,14 +145,29 @@ export function TrafficInfographicMap({
       }
       setResolvedGeoms(nextMap);
 
-      if (Number.isFinite(minLat) && Number.isFinite(maxLat)) {
-        const span = Math.max(maxLat - minLat, maxLng - minLng);
+      const targetPts =
+        geo.selectedDistrict !== 'ALL' && nextMap[geo.selectedDistrict]
+          ? nextMap[geo.selectedDistrict].pts
+          : Object.values(nextMap).flatMap((v) => v.pts);
+
+      if (targetPts.length > 0) {
+        let fMinLat = Infinity;
+        let fMaxLat = -Infinity;
+        let fMinLng = Infinity;
+        let fMaxLng = -Infinity;
+        for (const pt of targetPts) {
+          if (pt.lat < fMinLat) fMinLat = pt.lat;
+          if (pt.lat > fMaxLat) fMaxLat = pt.lat;
+          if (pt.lng < fMinLng) fMinLng = pt.lng;
+          if (pt.lng > fMaxLng) fMaxLng = pt.lng;
+        }
+        const span = Math.max(fMaxLat - fMinLat, fMaxLng - fMinLng);
         let z = 5.6;
         if (span < 0.25) z = 11.2;
         else if (span < 0.8) z = 9.6;
         else if (span < 2.2) z = 8.2;
         else if (span < 5.5) z = 7.0;
-        setMapCenter({ lat: (minLat + maxLat) / 2, lng: (minLng + maxLng) / 2 });
+        setMapCenter({ lat: (fMinLat + fMaxLat) / 2, lng: (fMinLng + fMaxLng) / 2 });
         setMapZoom(z);
       }
     };
@@ -160,7 +175,7 @@ export function TrafficInfographicMap({
     return () => {
       cancelled = true;
     };
-  }, [geo.infographicNodes, geo.selectedRegion, geo.selectedProvince, managedPolygons, selectedProvinceObj?.nameTh, selectedRegionObj?.nameTh]);
+  }, [geo.infographicNodes, geo.selectedRegion, geo.selectedProvince, geo.selectedDistrict, managedPolygons, selectedProvinceObj?.nameTh, selectedRegionObj?.nameTh]);
 
   const tilePolygons = useMemo<MapPolygonItem[]>(() => {
     return geo.infographicNodes
