@@ -44,7 +44,7 @@ function simplifyCoords(ring, maxPts = 100) {
  * Streams large GeoJSON FeatureCollection files (>50MB, avoiding V8 ERR_STRING_TOO_LONG)
  * and yields simplified Feature objects in batches.
  */
-async function streamGeoJsonFeatures(filePath, onBatch, batchSize = 150) {
+async function streamGeoJsonFeatures(filePath, onBatch, batchSize = 100, maxPts = 75) {
   const stream = fs.createReadStream(filePath, { encoding: 'utf8', highWaterMark: 512 * 1024 });
   let inFeatures = false;
   let depth = 0;
@@ -97,7 +97,7 @@ async function streamGeoJsonFeatures(filePath, onBatch, batchSize = 150) {
             try {
               const feat = JSON.parse(objBuf);
               if (feat?.geometry?.type === 'Polygon' && Array.isArray(feat.geometry.coordinates?.[0])) {
-                feat.geometry.coordinates = [simplifyCoords(feat.geometry.coordinates[0], 90)];
+                feat.geometry.coordinates = [simplifyCoords(feat.geometry.coordinates[0], maxPts)];
                 batch.push(feat);
               } else if (feat?.geometry?.type === 'MultiPolygon' && Array.isArray(feat.geometry.coordinates)) {
                 let best = [];
@@ -108,7 +108,7 @@ async function streamGeoJsonFeatures(filePath, onBatch, batchSize = 150) {
                   batch.push({
                     type: 'Feature',
                     properties: feat.properties || {},
-                    geometry: { type: 'Polygon', coordinates: [simplifyCoords(best, 90)] },
+                    geometry: { type: 'Polygon', coordinates: [simplifyCoords(best, maxPts)] },
                   });
                 }
               }
@@ -209,35 +209,48 @@ async function main() {
     if ((ext === '.geojson' || ext === '.json') && fileSizeMb > 40) {
       let totalUploaded = 0;
       let batchIdx = 0;
+      const maxPts = layerGroup === 'SUBDISTRICT' ? 45 : 75;
       await streamGeoJsonFeatures(
         filePath,
         async (featuresBatch) => {
           batchIdx += 1;
-          const res = await fetch(`${apiBase}/polygons/import`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Actor-User-Id': actorUserId,
-              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-            },
-            body: JSON.stringify({
-              fileName: `${tableName}_part_${batchIdx}.geojson`,
-              format: 'GEOJSON',
-              textContent: JSON.stringify({ type: 'FeatureCollection', features: featuresBatch }),
-              layerGroup,
-              tableName,
-            }),
+          const payload = JSON.stringify({
+            fileName: `${tableName}_part_${batchIdx}.geojson`,
+            format: 'GEOJSON',
+            textContent: JSON.stringify({ type: 'FeatureCollection', features: featuresBatch }),
+            layerGroup,
+            tableName,
+            skipDirectory: true,
           });
-          if (!res.ok) {
-            const errText = await res.text();
-            console.error(`  [ERROR] Stream batch ${batchIdx} failed (${res.status}): ${errText}`);
+          let res;
+          for (let attempt = 1; attempt <= 2; attempt++) {
+            try {
+              res = await fetch(`${apiBase}/polygons/import`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-Actor-User-Id': actorUserId,
+                  ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+                },
+                body: payload,
+              });
+              break;
+            } catch (e) {
+              if (attempt === 2) throw e;
+              await new Promise((r) => setTimeout(r, 1000));
+            }
+          }
+          if (!res || !res.ok) {
+            const errText = res ? await res.text() : 'No response';
+            console.error(`  [ERROR] Stream batch ${batchIdx} failed (${res?.status}): ${errText}`);
             return;
           }
           const data = await res.json();
           totalUploaded += data.importedCount || featuresBatch.length;
           process.stdout.write(`  Streamed & uploaded ${totalUploaded} features...\r`);
         },
-        150
+        100,
+        maxPts
       );
       console.log(`  Done: ${totalUploaded} polygons added to ${tableName} (${layerGroup}).`);
       continue;

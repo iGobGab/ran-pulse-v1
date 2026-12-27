@@ -2863,7 +2863,10 @@ export function createApiApp(): express.Express {
       polygons: state.managedPolygons,
       fieldHeaders: state.polygonFieldHeaders,
       masterSiteFields: state.masterSiteFields,
-      uploadVersions: state.polygonUploadVersions,
+      uploadVersions: state.polygonUploadVersions.map((v) => ({
+        ...v,
+        geojsonFeatureCollection: { type: 'FeatureCollection' as const, features: [] },
+      })),
       summary: {
         totalPolygons: state.managedPolygons.length,
         activePolygons,
@@ -2886,6 +2889,7 @@ export function createApiApp(): express.Express {
       layerGroup?: PolygonLayerGroup;
       tableName?: string;
       bufferMeters?: number;
+      skipDirectory?: boolean;
     };
 
     const fileName = (body.fileName || '').trim();
@@ -2980,11 +2984,24 @@ export function createApiApp(): express.Express {
         reason: `Imported ${createdPolygons.length} polygons from "${fileName}" (${parsed.format}) as ${versionLabel} (stored as GeoJSON).`,
       });
 
-      res.status(201).json({
-        version: versionEntry,
-        importedCount: createdPolygons.length,
-        directory: buildPolygonDirectory(),
-      });
+      res.status(201).json(
+        body.skipDirectory
+          ? {
+              version: {
+                ...versionEntry,
+                geojsonFeatureCollection: { type: 'FeatureCollection' as const, features: [] },
+              },
+              importedCount: createdPolygons.length,
+            }
+          : {
+              version: {
+                ...versionEntry,
+                geojsonFeatureCollection: { type: 'FeatureCollection' as const, features: [] },
+              },
+              importedCount: createdPolygons.length,
+              directory: buildPolygonDirectory(),
+            }
+      );
     } catch (err) {
       res.status(400).json({
         code: 'PARSE_ERROR',
