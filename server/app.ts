@@ -3171,6 +3171,7 @@ export function createApiApp(): express.Express {
     if (target === 'ALL') {
       state.managedPolygons = [];
       state.polygonUploadVersions = [];
+      state.polygonFieldHeaders = [...DEFAULT_POLYGON_FIELD_HEADERS];
     } else {
       state.managedPolygons = state.managedPolygons.filter(
         (p) => (p.tableName || p.layerGroup) !== target && p.layerGroup !== target

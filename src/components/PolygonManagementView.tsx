@@ -492,18 +492,29 @@ export function PolygonManagementView({
 
   const handleClearPolygons = async () => {
     if (!canManagePolygons) return;
-    const target = layerFilter === 'ALL' ? 'ALL' : (layerFilter as PolygonLayerGroup);
+    const target = layerFilter === 'ALL' ? 'ALL' : layerFilter;
     setErrorMsg(null);
     try {
       const dir = await ranApi.clearPolygons(currentUser.userId, target);
       setPolygons(dir.polygons);
       setUploadVersions(dir.uploadVersions || []);
+      setFieldHeaders(dir.fieldHeaders || []);
+      setLayerFilter('ALL');
+      setFilterField('ALL_FIELDS');
+      setFilterFieldValue('ALL');
+      setSearchText('');
       setSelectedPolygonId(null);
-      setMapLayerIds([]);
+      setEditName('');
+      setEditBufferMeters(0);
+      setEditAttributes({});
+      setDraftVertices([]);
+      setInteractionMode('PAN');
+      setLayerDropdownId(dir.polygons[0]?.polygonId || '');
+      setMapLayerIds(dir.polygons.map((p) => p.polygonId));
       setSuccessMsg(
         target === 'ALL'
-          ? 'ล้างข้อมูล Polygon ทั้งหมด 8 Table เรียบร้อย พร้อมอัปโหลดใหม่'
-          : `ล้างข้อมูลใน Table ${target} เรียบร้อย`
+          ? 'ล้างข้อมูล Polygon และรีเซ็ต Dropdown List ทั้งหมดเรียบร้อย พร้อมอัปโหลดใหม่'
+          : `ล้างข้อมูลใน Table ${target} และอัปเดต Dropdown List เรียบร้อย`
       );
     } catch (err) {
       setErrorMsg(err instanceof ApiError ? err.message : 'ล้างข้อมูลไม่สำเร็จ');
@@ -664,29 +675,69 @@ export function PolygonManagementView({
       `กำลังอ่านไฟล์ ${files.map((f) => f.name).join(', ')} (${totalKb.toLocaleString()} KB · ${estText})`
     );
     try {
-      const shpFile = files.find((f) => f.name.toLowerCase().endsWith('.shp'));
-      const dbfFile = files.find((f) => f.name.toLowerCase().endsWith('.dbf'));
-      const mifFile = files.find((f) => f.name.toLowerCase().endsWith('.mif'));
-      const midFile = files.find((f) => f.name.toLowerCase().endsWith('.mid'));
-      const primaryFile = shpFile || mifFile || files[0];
+      const shpFiles = files.filter((f) => f.name.toLowerCase().endsWith('.shp'));
+      const mifFiles = files.filter((f) => f.name.toLowerCase().endsWith('.mif'));
+      const geoFiles = files.filter((f) => /\.(geojson|json|kml|wkt)$/i.test(f.name));
+      const primaryTargets = [...shpFiles, ...mifFiles, ...geoFiles];
+      if (primaryTargets.length === 0) {
+        throw new Error('ไม่พบไฟล์ .shp / .geojson / .mif / .kml / .wkt ในรายการที่เลือก');
+      }
 
-      const isBinary = primaryFile.name.toLowerCase().endsWith('.shp');
-      const contentBase64 = isBinary ? await fileToBase64(primaryFile) : undefined;
-      const textContent = isBinary ? undefined : await primaryFile.text();
-      const dbfBase64 = dbfFile ? await fileToBase64(dbfFile) : undefined;
-      const midTextContent = midFile ? await midFile.text() : undefined;
+      let totalImported = 0;
+      let latestRes: Awaited<ReturnType<typeof ranApi.importPolygonFile>> | null = null;
 
-      setImportStageText(`กำลังส่งและแปลงเป็น GeoJSON บนเซิร์ฟเวอร์ (${totalKb.toLocaleString()} KB · ${estText})`);
-      const res = await ranApi.importPolygonFile(currentUser.userId, {
-        fileName: primaryFile.name,
-        contentBase64,
-        textContent,
-        dbfBase64,
-        midTextContent,
-        layerGroup: editLayerGroup,
-        tableName: uploadTableName.trim() || undefined,
-        bufferMeters: editBufferMeters,
-      });
+      for (const primaryFile of primaryTargets) {
+        const lower = primaryFile.name.toLowerCase();
+        if (lower.includes('adm0') || lower.includes('admin0')) continue; // skip country outline
+
+        const baseNoExt = lower.replace(/\.[^.]+$/, '');
+        const dbfFile = files.find(
+          (f) => f.name.toLowerCase() === `${baseNoExt}.dbf`
+        );
+        const midFile = files.find(
+          (f) => f.name.toLowerCase() === `${baseNoExt}.mid`
+        );
+
+        let inferredLayer: PolygonLayerGroup = editLayerGroup;
+        let inferredTable = uploadTableName.trim() || undefined;
+        if (lower.includes('adm1') || lower.includes('admin1') || lower.includes('prov')) {
+          inferredLayer = 'PROVINCE';
+          if (!inferredTable) inferredTable = 'TH_PROVINCE';
+        } else if (lower.includes('adm2') || lower.includes('admin2') || lower.includes('dist') || lower.includes('amphoe')) {
+          inferredLayer = 'DISTRICT';
+          if (!inferredTable) inferredTable = 'TH_DISTRICT';
+        } else if (lower.includes('adm3') || lower.includes('admin3') || lower.includes('subd') || lower.includes('tambon')) {
+          inferredLayer = 'SUBDISTRICT';
+          if (!inferredTable) inferredTable = 'TH_SUBDISTRICT';
+        }
+
+        const isBinary = lower.endsWith('.shp');
+        const contentBase64 = isBinary ? await fileToBase64(primaryFile) : undefined;
+        const textContent = isBinary ? undefined : await primaryFile.text();
+        const dbfBase64 = dbfFile ? await fileToBase64(dbfFile) : undefined;
+        const midTextContent = midFile ? await midFile.text() : undefined;
+
+        setImportStageText(
+          `กำลังอัปโหลด ${primaryFile.name} → Table ${inferredTable || inferredLayer} (${totalKb.toLocaleString()} KB)`
+        );
+        const res = await ranApi.importPolygonFile(currentUser.userId, {
+          fileName: primaryFile.name,
+          contentBase64,
+          textContent,
+          dbfBase64,
+          midTextContent,
+          layerGroup: inferredLayer,
+          tableName: inferredTable,
+          bufferMeters: editBufferMeters,
+        });
+        latestRes = res;
+        totalImported += res.importedCount;
+      }
+
+      if (!latestRes) {
+        throw new Error('ไม่มีไฟล์ขอบเขตที่นำเข้าได้');
+      }
+      const res = { ...latestRes, importedCount: totalImported };
 
       const nextPolys = res.directory?.polygons || [];
       setPolygons(nextPolys);
@@ -1018,17 +1069,27 @@ export function PolygonManagementView({
                   }}
                   className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200"
                 >
-                  <option value="ALL">All Tables ({polygons.length})</option>
-                  {customTableNames.map((tn) => (
-                    <option key={`tbl-${tn}`} value={tn}>
-                      📁 {tn} ({polygons.filter((p) => p.tableName === tn).length})
-                    </option>
-                  ))}
-                  {LAYER_GROUPS.map((lg) => (
-                    <option key={lg} value={lg}>
-                      {lg} ({polygons.filter((p) => p.layerGroup === lg).length})
-                    </option>
-                  ))}
+                  <option value="ALL">
+                    {polygons.length === 0 ? 'ยังไม่มี Table ที่มีข้อมูล (0)' : `All Active Tables (${polygons.length})`}
+                  </option>
+                  {customTableNames.map((tn) => {
+                    const cnt = polygons.filter((p) => p.tableName === tn).length;
+                    if (cnt === 0) return null;
+                    return (
+                      <option key={`tbl-${tn}`} value={tn}>
+                        📁 {tn} ({cnt})
+                      </option>
+                    );
+                  })}
+                  {LAYER_GROUPS.map((lg) => {
+                    const cnt = polygons.filter((p) => p.layerGroup === lg).length;
+                    if (cnt === 0) return null;
+                    return (
+                      <option key={lg} value={lg}>
+                        {lg} ({cnt})
+                      </option>
+                    );
+                  })}
                 </select>
                 <select
                   value={statusFilter}
@@ -1064,6 +1125,29 @@ export function PolygonManagementView({
                       multiple
                       disabled={importing}
                       accept=".geojson,.json,.shp,.dbf,.tab,.mif,.mid,.kml,.wkt"
+                      className="hidden"
+                      onChange={(e) => {
+                        const selectedFiles = e.target.files ? Array.from(e.target.files) : [];
+                        e.target.value = '';
+                        if (selectedFiles.length > 0) {
+                          void handleImportPolygonFiles(selectedFiles);
+                        }
+                      }}
+                    />
+                  </label>
+                  <label
+                    title="เลือกทั้งโฟลเดอร์ (เช่น tha_admin_boundaries) เพื่อจัดแยก PROVINCE / DISTRICT / SUBDISTRICT อัตโนมัติ"
+                    className={`inline-flex items-center justify-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2 py-1.5 text-[11px] font-medium text-sky-300 ${
+                      importing ? 'opacity-60 cursor-wait' : 'cursor-pointer hover:bg-sky-500/20'
+                    }`}
+                  >
+                    <Layers className="h-3 w-3" />
+                    Folder
+                    <input
+                      type="file"
+                      multiple
+                      disabled={importing}
+                      {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
                       className="hidden"
                       onChange={(e) => {
                         const selectedFiles = e.target.files ? Array.from(e.target.files) : [];
