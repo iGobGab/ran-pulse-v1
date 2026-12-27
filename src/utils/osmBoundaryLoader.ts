@@ -353,18 +353,19 @@ export async function fetchOsmPolygonWithAttributes(params: {
   };
 }
 
-// Complete 77 Thailand Provinces -> RegionCode (BMA, N, NE, CR, ER, SR)
+// Complete AIS Official 77 Thailand Provinces -> RegionCode (BMA=BKK, N=NR, NE=NER, CR, ER, SR)
 const PROVINCE_REGION_LOOKUP: Array<{ region: RegionCode; keywords: string[] }> = [
   {
     region: 'BMA',
     keywords: [
       'กรุงเทพ', 'bangkok', 'นนทบุรี', 'nonthaburi', 'ปทุมธานี', 'pathum thani',
-      'สมุทรปราการ', 'samut prakan', 'สมุทรสาคร', 'samut sakhon', 'นครปฐม', 'nakhon pathom',
+      'สมุทรปราการ', 'samut prakan',
     ],
   },
   {
     region: 'N',
     keywords: [
+      'ชัยนาท', 'chai nat', 'chainat',
       'เชียงใหม่', 'chiang mai', 'เชียงราย', 'chiang rai', 'ลำปาง', 'lampang',
       'ลำพูน', 'lamphun', 'แม่ฮ่องสอน', 'mae hong son', 'น่าน', 'nan',
       'พะเยา', 'phayao', 'แพร่', 'phrae', 'อุตรดิตถ์', 'uttaradit',
@@ -396,8 +397,9 @@ const PROVINCE_REGION_LOOKUP: Array<{ region: RegionCode; keywords: string[] }> 
   {
     region: 'CR',
     keywords: [
+      'นครปฐม', 'nakhon pathom', 'สมุทรสาคร', 'samut sakhon',
       'พระนครศรีอยุธยา', 'ayutthaya', 'อ่างทอง', 'ang thong', 'ลพบุรี', 'lop buri', 'lopburi',
-      'สิงห์บุรี', 'sing buri', 'ชัยนาท', 'chai nat', 'สระบุรี', 'saraburi',
+      'สิงห์บุรี', 'sing buri', 'สระบุรี', 'saraburi',
       'สุพรรณบุรี', 'suphan buri', 'กาญจนบุรี', 'kanchanaburi', 'ราชบุรี', 'ratchaburi',
       'สมุทรสงคราม', 'samut songkhram', 'เพชรบุรี', 'phetchaburi', 'ประจวบคีรีขันธ์', 'prachuap khiri khan',
     ],

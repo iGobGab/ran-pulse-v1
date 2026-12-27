@@ -16,15 +16,6 @@ import {
   getRegionForProvincePolygon,
 } from '../utils/osmBoundaryLoader';
 
-const REGION_PALETTE: Record<RegionCode, { fill: string; stroke: string }> = {
-  N: { fill: '#1D4ED8', stroke: '#60A5FA' }, // ภาคเหนือ - น้ำเงิน/ฟ้า
-  NE: { fill: '#0F766E', stroke: '#2DD4BF' }, // ภาคตะวันออกเฉียงเหนือ - เขียวอมฟ้า
-  CR: { fill: '#6D28D9', stroke: '#A78BFA' }, // ภาคกลาง - ม่วง
-  ER: { fill: '#B45309', stroke: '#FBBF24' }, // ภาคตะวันออก - ส้ม/อำพัน
-  BMA: { fill: '#4D7C0F', stroke: '#B2D235' }, // กทม.และปริมณฑล - เขียว AIS Lime
-  SR: { fill: '#9D174D', stroke: '#F472B6' }, // ภาคใต้ - ชมพูบานเย็น
-};
-
 function getKpiSeverityFill(
   node: GeoInfographicNode | null | undefined,
   mode: MapMetricMode,
@@ -419,9 +410,12 @@ export function TrafficInfographicMap({
     if (customHierarchyItems && customHierarchyItems.length > 0) {
       return customHierarchyItems.map((item) => {
         const node = item.kpiNode;
-        const style = item.regionOverride
-          ? REGION_PALETTE[item.regionOverride] || { fill: '#14532D', stroke: '#22C55E' }
-          : getKpiSeverityFill(node, metricMode, geo.compareParams.growthAlertPct, maxTrafficTb);
+        const style = getKpiSeverityFill(
+          node,
+          metricMode,
+          geo.compareParams.growthAlertPct,
+          maxTrafficTb
+        );
         const primaryMetricText = node
           ? metricMode === 'sum_traffic'
             ? `${node.sumTrafficAfterTb.toFixed(0)} TB`
