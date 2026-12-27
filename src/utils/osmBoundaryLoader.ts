@@ -250,3 +250,88 @@ export async function fetchOpenSourceBoundary(params: {
   osmBoundaryCache.set(cacheKey, fallback);
   return fallback;
 }
+
+/**
+ * Fetches a named administrative boundary from OpenStreetMap Nominatim with full attributes
+ * so it can be imported directly into Polygon Management.
+ */
+export async function fetchOsmPolygonWithAttributes(params: {
+  queryName: string;
+  layerGroup: string;
+  parentContext?: string;
+}): Promise<{
+  name: string;
+  polygon: LatLngPoint[];
+  attributes: Record<string, string>;
+}> {
+  const cleanName = params.queryName.trim();
+  const q = params.parentContext?.trim()
+    ? `${cleanName}, ${params.parentContext.trim()}, Thailand`
+    : `${cleanName}, Thailand`;
+
+  const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
+    q
+  )}&format=geojson&polygon_geojson=1&addressdetails=1&limit=5`;
+  const res = await fetch(url, { headers: { Accept: 'application/json' } });
+  if (!res.ok) {
+    throw new Error(`OpenStreetMap Nominatim HTTP ${res.status}`);
+  }
+
+  const json = (await res.json()) as {
+    features?: Array<{
+      properties?: {
+        osm_type?: string;
+        osm_id?: number;
+        display_name?: string;
+        name?: string;
+        address?: Record<string, string>;
+      };
+      geometry?: { type?: string; coordinates?: unknown };
+    }>;
+  };
+
+  const features = json.features || [];
+  const feat = features.find(
+    (f) => f.geometry?.type === 'Polygon' || f.geometry?.type === 'MultiPolygon'
+  );
+  if (!feat || !feat.geometry) {
+    throw new Error(`ไม่พบขอบเขต Polygon ของ "${cleanName}" ใน OpenStreetMap`);
+  }
+
+  let pts: LatLngPoint[] = [];
+  if (feat.geometry.type === 'Polygon' && Array.isArray(feat.geometry.coordinates)) {
+    const outer = (feat.geometry.coordinates as number[][][])[0];
+    if (outer) pts = simplifyRing(outer, 140);
+  } else if (feat.geometry.type === 'MultiPolygon' && Array.isArray(feat.geometry.coordinates)) {
+    let bestOuter: number[][] = [];
+    for (const poly of feat.geometry.coordinates as number[][][][]) {
+      if (poly[0] && poly[0].length > bestOuter.length) bestOuter = poly[0];
+    }
+    pts = simplifyRing(bestOuter, 140);
+  }
+
+  if (pts.length < 3) {
+    throw new Error(`พิกัด Polygon ของ "${cleanName}" มีน้อยกว่า 3 จุด`);
+  }
+
+  const props = feat.properties || {};
+  const addr = props.address || {};
+  const attrs: Record<string, string> = {
+    SOURCE: 'OpenStreetMap',
+    ...(props.osm_id ? { OSM_ID: `${props.osm_type || 'rel'}/${props.osm_id}` } : {}),
+    ...(addr.state || addr.province ? { PROVINCE: addr.state || addr.province } : {}),
+    ...(addr.county || addr.district || addr.city_district
+      ? { DISTRICT: addr.county || addr.district || addr.city_district }
+      : {}),
+    ...(addr.suburb || addr.town || addr.village
+      ? { SUBDISTRICT: addr.suburb || addr.town || addr.village }
+      : {}),
+    ...(addr.country ? { COUNTRY: addr.country } : {}),
+  };
+
+  return {
+    name: props.name || cleanName,
+    polygon: pts,
+    attributes: attrs,
+  };
+}

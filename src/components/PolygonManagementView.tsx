@@ -5,6 +5,7 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  Globe,
   History,
   Layers,
   MapPin,
@@ -35,6 +36,7 @@ import {
   type MapPointItem,
   type MapPolygonItem,
 } from './TileGisMap';
+import { fetchOsmPolygonWithAttributes } from '../utils/osmBoundaryLoader';
 
 interface PolygonManagementViewProps {
   currentUser: { userId: string; role: RbacRole; displayName: string };
@@ -97,6 +99,10 @@ export function PolygonManagementView({
   const [masterSiteFields, setMasterSiteFields] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
+  const [showOsmImporter, setShowOsmImporter] = useState(false);
+  const [osmQueryInput, setOsmQueryInput] = useState('เชียงใหม่');
+  const [osmParentContext, setOsmParentContext] = useState('');
+  const [osmImporting, setOsmImporting] = useState(false);
   const [importElapsedSec, setImportElapsedSec] = useState(0);
   const [importStageText, setImportStageText] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -378,6 +384,74 @@ export function PolygonManagementView({
       );
     } catch (err) {
       setErrorMsg(err instanceof ApiError ? err.message : 'เปลี่ยนสถานะไม่สำเร็จ');
+    }
+  };
+
+  const handleImportFromOsm = async () => {
+    if (!canManagePolygons) return;
+    const names = osmQueryInput
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (names.length === 0) {
+      setErrorMsg('กรุณาระบุชื่อจังหวัด / อำเภอ / ตำบล ที่ต้องการดึงจาก OpenStreetMap');
+      return;
+    }
+
+    const targetTable =
+      layerFilter !== 'ALL' ? (layerFilter as PolygonLayerGroup) : editLayerGroup;
+    setOsmImporting(true);
+    setErrorMsg(null);
+    setSuccessMsg(`กำลังดึงขอบเขตจาก OpenStreetMap (${names.join(', ')})...`);
+
+    let importedCount = 0;
+    let lastPoly: ManagedPolygon | null = null;
+    try {
+      for (const name of names) {
+        const fetched = await fetchOsmPolygonWithAttributes({
+          queryName: name,
+          layerGroup: targetTable,
+          parentContext: osmParentContext,
+        });
+        const res = await ranApi.createPolygon(currentUser.userId, {
+          name: fetched.name,
+          layerGroup: targetTable,
+          geometryType: 'POLYGON',
+          isActive: true,
+          bufferMeters: 0,
+          polygon: fetched.polygon,
+          attributes: fetched.attributes,
+          sourceType: 'GEOJSON_IMPORT',
+        });
+        importedCount += 1;
+        lastPoly = res.polygon;
+        setPolygons(res.directory.polygons);
+        setFieldHeaders(res.directory.fieldHeaders);
+        setMapLayerIds((prev) =>
+          prev === null
+            ? [res.polygon.polygonId]
+            : Array.from(new Set([...prev, res.polygon.polygonId]))
+        );
+      }
+
+      if (lastPoly) {
+        selectPolygon(lastPoly);
+      }
+      setShowOsmImporter(false);
+      setSuccessMsg(
+        `ดึงขอบเขตจาก OpenStreetMap สำเร็จ ${importedCount} รายการเข้า Table ${targetTable}`
+      );
+    } catch (err) {
+      setSuccessMsg(null);
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'ดึงข้อมูลจาก OpenStreetMap ไม่สำเร็จ'
+      );
+    } finally {
+      setOsmImporting(false);
     }
   };
 
@@ -984,6 +1058,56 @@ export function PolygonManagementView({
                     <Plus className="h-3 w-3" />
                     Draw Line
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowOsmImporter((v) => !v)}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25"
+                  >
+                    <Globe className="h-3.5 w-3.5" />
+                    Import from OpenStreetMap (Overpass/Nominatim)
+                  </button>
+                </div>
+              )}
+
+              {showOsmImporter && canManagePolygons && (
+                <div className="mt-2 space-y-2 rounded-lg border border-emerald-500/30 bg-slate-900/90 p-2.5">
+                  <div className="text-[11px] font-semibold text-emerald-300">
+                    ดึงขอบเขตจริงจาก OpenStreetMap เข้า Table{' '}
+                    <span className="font-mono text-white">
+                      {layerFilter !== 'ALL' ? layerFilter : editLayerGroup}
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    value={osmQueryInput}
+                    onChange={(e) => setOsmQueryInput(e.target.value)}
+                    placeholder="ชื่อพื้นที่ (คั่นด้วย , เช่น เชียงใหม่, หางดง, แม่แฝก)"
+                    className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                  />
+                  <input
+                    type="text"
+                    value={osmParentContext}
+                    onChange={(e) => setOsmParentContext(e.target.value)}
+                    placeholder="จังหวัด/อำเภออ้างอิง (ไม่บังคับ เช่น เชียงใหม่)"
+                    className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-200"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowOsmImporter(false)}
+                      className="flex-1 rounded border border-slate-700 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={osmImporting}
+                      onClick={() => void handleImportFromOsm()}
+                      className="flex-1 rounded bg-emerald-500 py-1 text-[11px] font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                    >
+                      {osmImporting ? 'Fetching OSM...' : 'Fetch & Save'}
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
