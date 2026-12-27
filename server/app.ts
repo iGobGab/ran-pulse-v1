@@ -3406,19 +3406,25 @@ export function createApiApp(): express.Express {
     }
 
     const q = rawMsg.toLowerCase();
-    const tokens = q
+    const tokens: string[] = q
       .replace(/[^\p{L}\p{N}_.-]+/gu, ' ')
       .split(/\s+/)
-      .filter((t) => t.length >= 2);
+      .filter((t: string) => t.length >= 2);
 
-    const latestMap = getLatestCellPointMap();
+    const latestMap = new Map<string, CellHourlyPoint>();
+    for (const pt of state.hourlyKpi) {
+      const existing = latestMap.get(pt.cellId);
+      if (!existing || pt.timestamp > existing.timestamp) {
+        latestMap.set(pt.cellId, pt);
+      }
+    }
     const areaRows = buildAreaOverviewRows(latestMap);
 
     // 1. Match Areas & Regions KPI
     const matchedAreas = areaRows.filter(
       (a) =>
         tokens.some(
-          (t) =>
+          (t: string) =>
             a.areaName.toLowerCase().includes(t) ||
             a.eventName.toLowerCase().includes(t) ||
             a.areaId.toLowerCase().includes(t)
@@ -3433,7 +3439,7 @@ export function createApiApp(): express.Express {
     // 2. Match Cells
     const matchedCells = CELLS.filter((c) =>
       tokens.some(
-        (t) =>
+        (t: string) =>
           c.cellId.toLowerCase().includes(t) ||
           c.siteId.toLowerCase().includes(t) ||
           c.areaId.toLowerCase().includes(t) ||
@@ -3446,12 +3452,12 @@ export function createApiApp(): express.Express {
     const matchedRca = state.rcaCases.filter(
       (r) =>
         tokens.some(
-          (t) =>
+          (t: string) =>
             r.caseId.toLowerCase().includes(t) ||
             r.cellId.toLowerCase().includes(t) ||
             r.areaId.toLowerCase().includes(t) ||
-            r.rootCauseCategory.toLowerCase().includes(t) ||
-            r.rootCauseSummary.toLowerCase().includes(t)
+            r.faultCategory.toLowerCase().includes(t) ||
+            r.primaryCause.toLowerCase().includes(t)
         ) ||
         q.includes('root cause') ||
         q.includes('rca') ||
@@ -3463,7 +3469,7 @@ export function createApiApp(): express.Express {
     const matchedSites = state.siteLocations
       .filter((s) =>
         tokens.some(
-          (t) =>
+          (t: string) =>
             s.SITE_CODE.toLowerCase().includes(t) ||
             s.LOCATION_CODE.toLowerCase().includes(t) ||
             s.SITE_NAME_TH.toLowerCase().includes(t) ||
@@ -3480,8 +3486,9 @@ export function createApiApp(): express.Express {
     // 5. Match Serving Zones & Managed Polygons
     const matchedZones = state.zones.filter((z) =>
       tokens.some(
-        (t) =>
-          z.zoneName.toLowerCase().includes(t) ||
+        (t: string) =>
+          z.nameTh.toLowerCase().includes(t) ||
+          z.nameEn.toLowerCase().includes(t) ||
           z.zoneId.toLowerCase().includes(t) ||
           z.servingCellIds.some((cid) => cid.toLowerCase().includes(t))
       )
@@ -3490,7 +3497,7 @@ export function createApiApp(): express.Express {
     const matchedPolygons = state.managedPolygons
       .filter((p) =>
         tokens.some(
-          (t) =>
+          (t: string) =>
             p.name.toLowerCase().includes(t) ||
             p.layerGroup.toLowerCase().includes(t) ||
             Object.values(p.attributes).some((v) => v.toLowerCase().includes(t))
@@ -3508,7 +3515,7 @@ export function createApiApp(): express.Express {
           topAreas
             .map(
               (a) =>
-                `• **${a.areaName}** (${a.health}) — CSSR: \`${a.cssrRatioPct.toFixed(2)}%\`, DCR: \`${a.dcrRatioPct.toFixed(2)}%\`, PRB: \`${a.prbWeightedPct.toFixed(1)}%\`, Traffic: \`${a.trafficTb} TB\` (${a.trafficDeltaPct >= 0 ? '+' : ''}${a.trafficDeltaPct.toFixed(1)}%)`
+                `• **${a.areaName}** (${a.health}) — CSSR: \`${a.cssrRatioPct.toFixed(2)}%\`, DCR: \`${a.dcrRatioPct.toFixed(2)}%\`, PRB: \`${a.prbWeightedPct.toFixed(1)}%\`, Traffic: \`${(a.trafficGb / 1024).toFixed(2)} TB\` (${a.trafficDeltaPct >= 0 ? '+' : ''}${a.trafficDeltaPct.toFixed(1)}%)`
             )
             .join('\n')
       );
@@ -3521,7 +3528,7 @@ export function createApiApp(): express.Express {
             .slice(0, 4)
             .map(
               (r) =>
-                `• **${r.cellId}** [${r.caseId}] — **${r.rootCauseCategory}** (${Math.round(r.confidence * 100)}% confidence)\n  ↳ ${r.rootCauseSummary}\n  ↳ แนวทางแก้ไข: ${r.recommendedAction} (Status: \`${r.status}\`)`
+                `• **${r.cellId}** [${r.caseId}] — **${r.faultCategory}**\n  ↳ ${r.primaryCause}\n  ↳ แนวทางแก้ไข: ${r.shortTermAction.summary} (Status: \`${r.status}\`)`
             )
             .join('\n')
       );
@@ -3542,11 +3549,11 @@ export function createApiApp(): express.Express {
     if (matchedZones.length > 0 || matchedCells.length > 0 || matchedPolygons.length > 0) {
       const zoneLines = matchedZones.map(
         (z) =>
-          `• โซน **${z.zoneName}** (${z.category}, Buffer ${z.bufferMeters}m) — Serving Cells (${z.servingCellIds.length}): \`${z.servingCellIds.slice(0, 6).join(', ')}\``
+          `• โซน **${z.nameTh}** (${z.category}, Buffer ${z.bufferMeters}m) — Serving Cells (${z.servingCellIds.length}): \`${z.servingCellIds.slice(0, 6).join(', ')}\``
       );
       const cellLines = matchedCells.map((c) => {
         const pt = latestMap.get(c.cellId);
-        return `• Cell **${c.cellId}** (${c.vendor} ${c.rat}, Azimuth ${c.azimuthDeg}°) — PRB: \`${pt ? pt.prbUtilPct.toFixed(1) : '-'}%\`, CSSR: \`${pt ? pt.cssrPct.toFixed(2) : '-'}%\`, Health: \`${pt?.health || 'HEALTHY'}\``;
+        return `• Cell **${c.cellId}** (${c.vendor} ${c.rat}, Azimuth ${c.sectorAzimuth}°) — PRB: \`${pt ? pt.prbUtilPct.toFixed(1) : '-'}%\`, CSSR: \`${pt ? pt.cssrPct.toFixed(2) : '-'}%\`, Health: \`${pt?.health || 'HEALTHY'}\``;
       });
       const polyLines = matchedPolygons.map(
         (p) =>
@@ -3599,7 +3606,7 @@ export function createApiApp(): express.Express {
         areas: matchedAreas.slice(0, 4).map((a) => ({ areaId: a.areaId, areaName: a.areaName, health: a.health })),
         rcaCases: matchedRca.slice(0, 4).map((r) => ({ caseId: r.caseId, cellId: r.cellId, areaId: r.areaId })),
         sites: matchedSites.slice(0, 5).map((s) => ({ siteCode: s.SITE_CODE, system: s.SYSTEM, province: s.PROVINCE })),
-        zones: matchedZones.slice(0, 4).map((z) => ({ zoneId: z.zoneId, zoneName: z.zoneName })),
+        zones: matchedZones.slice(0, 4).map((z) => ({ zoneId: z.zoneId, zoneName: z.nameTh })),
       },
       timestamp: new Date().toISOString(),
     });

@@ -25,7 +25,7 @@ export const THAILAND_REGION_POLYGONS_WGS84: Record<RegionCode, LatLngPoint[]> =
     { lat: 16.35, lng: 101.35 },
     { lat: 17.65, lng: 101.22 },
   ],
-  C: [
+  CR: [
     { lat: 15.25, lng: 99.18 },
     { lat: 15.25, lng: 100.45 },
     { lat: 14.75, lng: 101.25 },
@@ -36,7 +36,7 @@ export const THAILAND_REGION_POLYGONS_WGS84: Record<RegionCode, LatLngPoint[]> =
     { lat: 11.45, lng: 98.95 },
     { lat: 13.85, lng: 98.55 },
   ],
-  E: [
+  ER: [
     { lat: 14.18, lng: 101.05 },
     { lat: 14.15, lng: 102.85 },
     { lat: 12.65, lng: 102.68 },
@@ -50,7 +50,7 @@ export const THAILAND_REGION_POLYGONS_WGS84: Record<RegionCode, LatLngPoint[]> =
     { lat: 13.52, lng: 100.92 },
     { lat: 13.52, lng: 100.28 },
   ],
-  S: [
+  SR: [
     { lat: 10.85, lng: 99.35 },
     { lat: 9.25, lng: 99.95 },
     { lat: 7.45, lng: 100.48 },
