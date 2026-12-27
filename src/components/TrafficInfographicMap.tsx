@@ -10,11 +10,55 @@ import type {
 import { TileGisMap, type BasemapMode, type MapPolygonItem } from './TileGisMap';
 import {
   fetchOpenSourceBoundary,
+  filterDistrictsForProvince,
   filterSubdistrictsForDistrict,
-  filterSubdistrictsForProvince,
   findMatchingManagedPolygon,
   getRegionForProvincePolygon,
 } from '../utils/osmBoundaryLoader';
+
+const REGION_PALETTE: Record<RegionCode, { fill: string; stroke: string }> = {
+  N: { fill: '#1D4ED8', stroke: '#60A5FA' }, // ภาคเหนือ - น้ำเงิน/ฟ้า
+  NE: { fill: '#0F766E', stroke: '#2DD4BF' }, // ภาคตะวันออกเฉียงเหนือ - เขียวอมฟ้า
+  CR: { fill: '#6D28D9', stroke: '#A78BFA' }, // ภาคกลาง - ม่วง
+  ER: { fill: '#B45309', stroke: '#FBBF24' }, // ภาคตะวันออก - ส้ม/อำพัน
+  BMA: { fill: '#4D7C0F', stroke: '#B2D235' }, // กทม.และปริมณฑล - เขียว AIS Lime
+  SR: { fill: '#9D174D', stroke: '#F472B6' }, // ภาคใต้ - ชมพูบานเย็น
+};
+
+function getKpiSeverityFill(
+  node: GeoInfographicNode | null | undefined,
+  mode: MapMetricMode,
+  growthAlertPct: number,
+  maxTrafficTb: number
+): { fill: string; stroke: string } {
+  // No KPI issue / unmatched healthy area -> Green
+  if (!node) return { fill: '#14532D', stroke: '#22C55E' };
+
+  if (mode === 'congested') {
+    if (node.congestedSectors >= 4) return { fill: '#7F1D1D', stroke: '#FB7185' };
+    if (node.congestedSectors >= 1) return { fill: '#78350F', stroke: '#FBBF24' };
+    return { fill: '#14532D', stroke: '#22C55E' };
+  }
+  if (mode === 'sum_traffic') {
+    const ratio = maxTrafficTb > 0 ? node.sumTrafficAfterTb / maxTrafficTb : 0;
+    if (ratio >= 0.8) return { fill: '#7F1D1D', stroke: '#FB7185' };
+    if (ratio >= 0.55) return { fill: '#78350F', stroke: '#FBBF24' };
+    return { fill: '#14532D', stroke: '#22C55E' };
+  }
+  if (mode === 'users') {
+    if (node.usersDeltaPct >= growthAlertPct * 1.4) return { fill: '#7F1D1D', stroke: '#FB7185' };
+    if (node.usersDeltaPct >= growthAlertPct) return { fill: '#78350F', stroke: '#FBBF24' };
+    return { fill: '#14532D', stroke: '#22C55E' };
+  }
+  // Default: severity by health + traffic_delta (Normal -> Green)
+  if (node.health === 'CRITICAL' || node.trafficDeltaPct >= growthAlertPct * 1.4) {
+    return { fill: '#7F1D1D', stroke: '#FB7185' };
+  }
+  if (node.health === 'DEGRADED' || node.trafficDeltaPct >= growthAlertPct || node.congestedSectors >= 2) {
+    return { fill: '#78350F', stroke: '#FBBF24' };
+  }
+  return { fill: '#14532D', stroke: '#22C55E' };
+}
 
 type MapMetricMode = 'traffic_delta' | 'sum_traffic' | 'users' | 'congested';
 
@@ -104,10 +148,11 @@ export function TrafficInfographicMap({
   const selectedProvinceObj = geo.provinces.find((p) => p.id === geo.selectedProvince);
   const selectedDistrictObj = geo.districts.find((d) => d.id === geo.selectedDistrict);
 
-  // Uploaded Polygons per exact hierarchy rule:
-  // - Overview / Region -> PROVINCE polygons matching that region
-  // - Province -> SUBDISTRICT polygons in that province
-  // - District -> SUBDISTRICT polygons in that district
+  // Uploaded Polygons per exact 4-level hierarchy rule:
+  // 1. Overview (ALL) -> All PROVINCE polygons colored by Region
+  // 2. Region         -> All PROVINCE polygons in Region colored by KPI severity (Green = Normal)
+  // 3. Province       -> All DISTRICT polygons in Province colored by KPI severity (Green = Normal)
+  // 4. District       -> All SUBDISTRICT polygons in District colored by KPI severity (Green = Normal)
   const customHierarchyItems = useMemo(() => {
     const activeProvinces = managedPolygons.filter(
       (p) => p.isActive && p.layerGroup === 'PROVINCE' && p.polygon.length >= 3
@@ -123,39 +168,56 @@ export function TrafficInfographicMap({
       );
       if (subs.length > 0) {
         const refNode =
-          geo.infographicNodes.find((n) => n.id === geo.selectedDistrict) || geo.infographicNodes[0];
+          geo.infographicNodes.find((n) => n.id === geo.selectedDistrict) || null;
         return subs.map((p) => ({
           id: p.polygonId,
           displayTitle: p.attributes.ADM3_TH || p.attributes.SUBDISTRICT || p.name,
           pts: p.polygon,
           attrs: p.attributes,
           kpiNode: refNode,
-          drillTarget: null as { level: 'REGION' | 'PROVINCE'; id: string } | null,
+          regionOverride: null as RegionCode | null,
+          drillTarget: null as { level: 'REGION' | 'PROVINCE' | 'DISTRICT'; id: string } | null,
         }));
       }
     }
 
     if (geo.selectedProvince !== 'ALL' && selectedProvinceObj) {
-      const subs = filterSubdistrictsForProvince(
+      const dists = filterDistrictsForProvince(
         managedPolygons,
         selectedProvinceObj.nameTh,
         selectedProvinceObj.nameEn
       );
-      if (subs.length > 0) {
-        return subs.map((p) => {
-          const distName = (p.attributes.ADM2_TH || p.attributes.DISTRICT || '').toLowerCase();
+      if (dists.length > 0) {
+        return dists.map((p) => {
+          const distName = (p.attributes.ADM2_TH || p.attributes.DISTRICT || p.name).toLowerCase();
           const matchedDistNode =
             geo.infographicNodes.find((n) => {
-              const clean = n.nameTh.replace(/\(.*?\)/g, '').replace(/^(อ\.|เขต)/, '').trim().toLowerCase();
+              const clean = n.nameTh
+                .replace(/\(.*?\)/g, '')
+                .replace(/^(อ\.|เขต|อำเภอ)/, '')
+                .trim()
+                .toLowerCase();
               return clean && distName.includes(clean);
-            }) || geo.infographicNodes[0];
+            }) || null;
+          const matchedDistOption = geo.districts.find((d) =>
+            distName.includes(
+              d.nameTh
+                .replace(/\(.*?\)/g, '')
+                .replace(/^(อ\.|เขต|อำเภอ)/, '')
+                .trim()
+                .toLowerCase()
+            )
+          );
           return {
             id: p.polygonId,
-            displayTitle: p.attributes.ADM3_TH || p.attributes.SUBDISTRICT || p.name,
+            displayTitle: p.attributes.ADM2_TH || p.attributes.DISTRICT || p.name,
             pts: p.polygon,
             attrs: p.attributes,
             kpiNode: matchedDistNode,
-            drillTarget: null as { level: 'REGION' | 'PROVINCE'; id: string } | null,
+            regionOverride: null as RegionCode | null,
+            drillTarget: matchedDistOption
+              ? ({ level: 'DISTRICT', id: matchedDistOption.id } as const)
+              : null,
           };
         });
       }
@@ -172,7 +234,7 @@ export function TrafficInfographicMap({
             geo.infographicNodes.find((n) => {
               const clean = n.nameTh.replace(/\(.*?\)/g, '').replace(/^จ\./, '').trim().toLowerCase();
               return clean && provName.includes(clean);
-            }) || geo.infographicNodes[0];
+            }) || null;
           const matchedProvOption = geo.provinces.find((pr) =>
             provName.includes(pr.nameTh.replace(/^จ\./, '').trim().toLowerCase())
           );
@@ -182,6 +244,7 @@ export function TrafficInfographicMap({
             pts: p.polygon,
             attrs: p.attributes,
             kpiNode: matchedProvNode,
+            regionOverride: null as RegionCode | null,
             drillTarget: matchedProvOption
               ? ({ level: 'PROVINCE', id: matchedProvOption.id } as const)
               : null,
@@ -194,13 +257,14 @@ export function TrafficInfographicMap({
       return activeProvinces.map((p) => {
         const reg = getRegionForProvincePolygon(p);
         const regNode =
-          (reg && geo.infographicNodes.find((n) => n.id === reg)) || geo.infographicNodes[0];
+          (reg && geo.infographicNodes.find((n) => n.id === reg)) || null;
         return {
           id: p.polygonId,
           displayTitle: p.attributes.ADM1_TH || p.attributes.PROVINCE || p.name,
           pts: p.polygon,
           attrs: p.attributes,
           kpiNode: regNode,
+          regionOverride: reg,
           drillTarget: reg ? ({ level: 'REGION', id: reg } as const) : null,
         };
       });
@@ -214,6 +278,7 @@ export function TrafficInfographicMap({
     geo.selectedDistrict,
     geo.infographicNodes,
     geo.provinces,
+    geo.districts,
     selectedProvinceObj,
     selectedDistrictObj,
   ]);
@@ -354,9 +419,9 @@ export function TrafficInfographicMap({
     if (customHierarchyItems && customHierarchyItems.length > 0) {
       return customHierarchyItems.map((item) => {
         const node = item.kpiNode;
-        const style = node
-          ? getPolygonFill(node, metricMode, geo.compareParams.growthAlertPct, maxTrafficTb, false)
-          : { fill: '#15385A', stroke: '#38BDF8' };
+        const style = item.regionOverride
+          ? REGION_PALETTE[item.regionOverride] || { fill: '#14532D', stroke: '#22C55E' }
+          : getKpiSeverityFill(node, metricMode, geo.compareParams.growthAlertPct, maxTrafficTb);
         const primaryMetricText = node
           ? metricMode === 'sum_traffic'
             ? `${node.sumTrafficAfterTb.toFixed(0)} TB`
@@ -682,6 +747,10 @@ export function TrafficInfographicMap({
                   }
                   if (hit?.drillTarget?.level === 'PROVINCE') {
                     onSelectProvince(hit.drillTarget.id);
+                    return;
+                  }
+                  if (hit?.drillTarget?.level === 'DISTRICT') {
+                    onSelectDistrict(hit.drillTarget.id);
                     return;
                   }
                 }

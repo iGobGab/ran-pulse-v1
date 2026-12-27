@@ -442,6 +442,28 @@ export function getRegionForProvincePolygon(poly: ManagedPolygon): RegionCode | 
   return null;
 }
 
+export function filterDistrictsForProvince(
+  managedPolygons: ManagedPolygon[],
+  provNameTh: string,
+  provNameEn?: string
+): ManagedPolygon[] {
+  const th = cleanThaiGeoLabel(provNameTh);
+  const en = (provNameEn || '').replace(/\(.*?\)/g, '').trim().toLowerCase();
+  return managedPolygons.filter((p) => {
+    if (!p.isActive || p.layerGroup !== 'DISTRICT' || p.polygon.length < 3) return false;
+    const provText = [
+      p.attributes.ADM1_TH,
+      p.attributes.ADM1_EN,
+      p.attributes.PROVINCE,
+      p.attributes.PROV_NAM_T,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return Boolean((th && provText.includes(th)) || (en && provText.includes(en)));
+  });
+}
+
 export function filterSubdistrictsForProvince(
   managedPolygons: ManagedPolygon[],
   provNameTh: string,
