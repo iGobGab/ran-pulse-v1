@@ -119,6 +119,9 @@ function simplifyLatLngRing(pts: LatLngPoint[], maxPts = 180): LatLngPoint[] {
 
 function pickFeatureName(attrs: Record<string, string>, fallback: string): string {
   return (
+    attrs.ADM3_TH ||
+    attrs.ADM2_TH ||
+    attrs.ADM1_TH ||
     attrs.SUBDISTRICT ||
     attrs.TAMBON_T ||
     attrs.TAMBON_E ||
@@ -126,6 +129,9 @@ function pickFeatureName(attrs: Record<string, string>, fallback: string): strin
     attrs.AMPHOE_T ||
     attrs.PROVINCE ||
     attrs.PROV_NAM_T ||
+    attrs.ADM3_EN ||
+    attrs.ADM2_EN ||
+    attrs.ADM1_EN ||
     attrs.NAME ||
     attrs.name ||
     attrs.Name ||

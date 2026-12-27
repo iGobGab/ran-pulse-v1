@@ -123,19 +123,36 @@ export function findMatchingManagedPolygon(
   managedPolygons: ManagedPolygon[],
   level: 'REGION' | 'PROVINCE' | 'DISTRICT' | 'SUBDISTRICT',
   nameTh: string,
-  codeOrId: string
+  codeOrId: string,
+  nameEn?: string
 ): ManagedPolygon | null {
-  const cleanName = nameTh.replace(/^(จ\.|อ\.|ต\.|แขวง|เขต)/, '').trim().toLowerCase();
+  const cleanTh = nameTh
+    .replace(/\(.*?\)/g, '')
+    .replace(/^(จ\.|อ\.|ต\.|แขวง|เขต|จังหวัด|อำเภอ|ตำบล)/, '')
+    .trim()
+    .toLowerCase();
+  const cleanEn = (nameEn || '').replace(/\(.*?\)/g, '').trim().toLowerCase();
   const cleanId = codeOrId.toLowerCase();
+
   return (
     managedPolygons.find((p) => {
       if (!p.isActive || p.polygon.length < 3) return false;
       if (p.layerGroup !== level) return false;
       const pName = p.name.toLowerCase();
-      if (pName.includes(cleanName) || pName === cleanId) return true;
+      if (
+        (cleanTh && pName.includes(cleanTh)) ||
+        (cleanEn && pName.includes(cleanEn)) ||
+        pName === cleanId
+      ) {
+        return true;
+      }
       return Object.values(p.attributes).some((v) => {
         const val = v.toLowerCase();
-        return val === cleanName || val.includes(cleanName) || val === cleanId;
+        return (
+          (cleanTh && (val === cleanTh || val.includes(cleanTh))) ||
+          (cleanEn && (val === cleanEn || val.includes(cleanEn))) ||
+          val === cleanId
+        );
       });
     }) || null
   );

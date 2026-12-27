@@ -69,8 +69,10 @@ export function TrafficInfographicMap({
   const [metricMode, setMetricMode] = useState<MapMetricMode>('traffic_delta');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [basemapMode, setBasemapMode] = useState<BasemapMode>('OSM');
+  const [showLabels, setShowLabels] = useState<boolean>(true);
+  const [labelField, setLabelField] = useState<string>('NAME_METRIC');
   const [resolvedGeoms, setResolvedGeoms] = useState<
-    Record<string, { pts: LatLngPoint[]; source: 'CUSTOM' | 'OSM' }>
+    Record<string, { pts: LatLngPoint[]; source: 'CUSTOM' | 'OSM'; attrs?: Record<string, string> }>
   >({});
   const [mapCenter, setMapCenter] = useState<LatLngPoint>({ lat: 13.7563, lng: 100.5018 });
   const [mapZoom, setMapZoom] = useState<number>(5.6);
@@ -113,10 +115,14 @@ export function TrafficInfographicMap({
             managedPolygons,
             node.level,
             node.nameTh,
-            node.id
+            node.id,
+            node.nameEn
           );
           if (custom) {
-            return [node.id, { pts: custom.polygon, source: 'CUSTOM' as const }] as const;
+            return [
+              node.id,
+              { pts: custom.polygon, source: 'CUSTOM' as const, attrs: custom.attributes },
+            ] as const;
           }
           const osmPts = await fetchOpenSourceBoundary({
             id: node.id,
@@ -129,7 +135,10 @@ export function TrafficInfographicMap({
       );
 
       if (cancelled) return;
-      const nextMap: Record<string, { pts: LatLngPoint[]; source: 'CUSTOM' | 'OSM' }> = {};
+      const nextMap: Record<
+        string,
+        { pts: LatLngPoint[]; source: 'CUSTOM' | 'OSM'; attrs?: Record<string, string> }
+      > = {};
       let minLat = Infinity;
       let maxLat = -Infinity;
       let minLng = Infinity;
@@ -177,6 +186,16 @@ export function TrafficInfographicMap({
     };
   }, [geo.infographicNodes, geo.selectedRegion, geo.selectedProvince, geo.selectedDistrict, managedPolygons, selectedProvinceObj?.nameTh, selectedRegionObj?.nameTh]);
 
+  const availableAttrFields = useMemo(() => {
+    const keys = new Set<string>();
+    for (const item of Object.values(resolvedGeoms)) {
+      if (item.attrs) {
+        for (const k of Object.keys(item.attrs)) keys.add(k);
+      }
+    }
+    return Array.from(keys);
+  }, [resolvedGeoms]);
+
   const tilePolygons = useMemo<MapPolygonItem[]>(() => {
     return geo.infographicNodes
       .map((node) => {
@@ -198,9 +217,24 @@ export function TrafficInfographicMap({
               : metricMode === 'congested'
                 ? `${node.congestedSectors} cong`
                 : `${node.trafficDeltaPct >= 0 ? '+' : ''}${node.trafficDeltaPct.toFixed(1)}%`;
+
+        let displayName = '';
+        if (showLabels) {
+          if (labelField === 'NAME_METRIC') {
+            displayName = `${node.nameTh} (${primaryMetricText})`;
+          } else if (labelField === 'NAME_ONLY') {
+            displayName = node.nameTh;
+          } else if (labelField === 'METRIC_ONLY') {
+            displayName = primaryMetricText;
+          } else {
+            const attrVal = geom.attrs?.[labelField];
+            displayName = attrVal ? `${attrVal} (${primaryMetricText})` : `${node.nameTh} (${primaryMetricText})`;
+          }
+        }
+
         return {
           polygonId: node.id,
-          name: `${node.nameTh} (${primaryMetricText})`,
+          name: displayName,
           isActive: true,
           polygon: geom.pts,
           strokeColor: style.stroke,
@@ -208,7 +242,16 @@ export function TrafficInfographicMap({
         } as MapPolygonItem;
       })
       .filter((x): x is MapPolygonItem => x !== null);
-  }, [geo.infographicNodes, geo.selectedDistrict, geo.compareParams.growthAlertPct, resolvedGeoms, metricMode, maxTrafficTb]);
+  }, [
+    geo.infographicNodes,
+    geo.selectedDistrict,
+    geo.compareParams.growthAlertPct,
+    resolvedGeoms,
+    metricMode,
+    maxTrafficTb,
+    showLabels,
+    labelField,
+  ]);
 
   const hasCustomSource = useMemo(
     () => Object.values(resolvedGeoms).some((v) => v.source === 'CUSTOM'),
@@ -308,8 +351,39 @@ export function TrafficInfographicMap({
           </div>
         </div>
 
-        {/* Interactive Metric Switcher */}
-        <div className="flex items-center gap-1 p-1 bg-[#071122] border border-[#1C3254] rounded-md">
+        {/* Interactive Metric & Label Controls */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 rounded-md border border-[#1C3254] bg-[#071122] px-2 py-1 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setShowLabels((v) => !v)}
+              className={`rounded px-2 py-0.5 font-semibold cursor-pointer ${
+                showLabels
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                  : 'bg-slate-800 text-slate-400 border border-slate-700'
+              }`}
+            >
+              Label: {showLabels ? 'ON' : 'OFF'}
+            </button>
+            {showLabels && (
+              <select
+                value={labelField}
+                onChange={(e) => setLabelField(e.target.value)}
+                className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[11px] text-sky-300"
+              >
+                <option value="NAME_METRIC">Name + Metric</option>
+                <option value="NAME_ONLY">Name Only</option>
+                <option value="METRIC_ONLY">Metric Only</option>
+                {availableAttrFields.map((fk) => (
+                  <option key={fk} value={fk}>
+                    Field: {fk}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 p-1 bg-[#071122] border border-[#1C3254] rounded-md">
           {(
             [
               { id: 'traffic_delta', label: 'Traffic Δ%' },
@@ -331,6 +405,7 @@ export function TrafficInfographicMap({
               {m.label}
             </button>
           ))}
+          </div>
         </div>
       </div>
 
@@ -402,7 +477,7 @@ export function TrafficInfographicMap({
                 const node = geo.infographicNodes.find((n) => n.id === id);
                 if (node) handleNodeClick(node);
               }}
-              labelMinZoom={5}
+              labelMinZoom={showLabels ? 4 : 99}
               height={compact ? 320 : 380}
             />
           </div>
